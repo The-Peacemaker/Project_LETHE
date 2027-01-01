@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.projectlethe.app.V2SelfTestTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:32:08" hostname="BENEDICT_LAP" time="1.525">
+  <properties/>
+  <testcase name="pythonReferenceV2Vectors" classname="com.projectlethe.app.V2SelfTestTest" time="0.933"/>
+  <testcase name="selfTestV2Invariants" classname="com.projectlethe.app.V2SelfTestTest" time="0.249"/>
+  <testcase name="attackBatteryV2Scenarios" classname="com.projectlethe.app.V2SelfTestTest" time="0.343"/>
+  <system-out><![CDATA[[ok] 1. Vector issuer + sender/receiver ring images match exact 128-byte vectors :: Vector fixture issuer key, both ring images and base64 unpack match the Python reference exactly
+[ok] 2. Identity Ed25519 keys match seed-derived public keys :: Sender and receiver Ed25519 public keys derive byte-for-byte from vector seeds
+[ok] 3. AOTBC cases produce exact reference scores :: 6 AOTBC cases match the Python reference scores
+[ok] 4. Session X25519 shared secret, HKDF keys, policyDigest and FSKE chunk keys :: X25519 shared secret, master/manifest/receipt keys, policyDigest and 4 FSKE chunk keys match hex vectors
+[ok] 5. Tap1 transport parse, canonical bytes, signature and JSON match :: Tap1 canonical hex, Ed25519 signature, meta JSON and transport JSON match exactly
+[ok] 6. Tap2 transcript, full-transcript response and signature match :: Tap2 transcript, SHA256(tap1) response binding, signature and transport JSON match exactly
+[ok] 7. Flight sealBytes reproduces exact ciphertext, digest and manifest MAC :: 200000 B -> 200132 B / 4 frames match Python ciphertext, digest and manifest MAC
+[ok] 8. Flight frames: nonces, AAD, frame bytes and per-frame digests match :: 4 frames: nonces, AAD (session/sender/receiver/policy/filename/index/total), raw bytes and digests match
+[ok] 9. Flight open/verifyStaged roundtrips the Python ciphertext :: Python ciphertext verifies every GCM tag and opens to the exact vector plaintext
+[ok] 10. Receipt MAC matches exact hex vector :: receiptMac(receiptKey, session, manifest_mac, ciphertext_size) matches the vector hex
+[ok] 11. PCCP canonical unsigned, signed preimage, signature and envelope JSON :: Unsigned canonical JSON, PCCP signed preimage, Ed25519 signature, envelope JSON and integrity checks match
+[ok] 12. PCCP policy digest and reseal reproduce vector signature :: policyDigest and PccpV2.seal reproduce the Python signature and envelope JSON byte-for-byte
+[ok] 13. TERA preimage and 105-byte record match exact bytes and verify :: TERA preimage, 105-byte record hex/base64, parse/verify, self-attest and peer pin match
+[ok] 14. CoRDe PBKDF2 hashes and classify match vector salt/iterations :: PBKDF2-HMAC-SHA256 real/duress hashes (120000 iterations) and classify REAL/DURESS/NONE match
+LETHE v2 reference vectors | Python <-> Kotlin byte interop: passed=14 total=14 failed=0
+[ok] 1. Identity - Ed25519 sign/verify and tamper rejection :: Ed25519 32 B public key, 64 B signature, sign/verify round-trip and tamper rejection
+[ok] 2. Ring - provisioning, runtime issuer, 128 B image, selfCheck :: 128/504 B ring image; runtime ephemeral issuer seal valid; pinned issuer self-check; pack/unpack stable
+[ok] 3. Ring - cloned ring bytes cannot sign a v2 tap :: Clone carries a genuine issuer seal but cannot produce a signature under the ring-bound device key
+[ok] 4. Tap1 - canonical v2 transcript and domain separation :: canonV2 = LETHE-TAP-v2 || 0x00 || LP(tag) || LP(sender) || ring || eph || nonce || challenge || LP(meta); v1/v2 separated
+[ok] 5. Tap admission - stale timestamp rejected :: Tap 24 h old is outside the ±60 s freshness window: tap is stale -- timestamp outside window
+[ok] 6. Tap admission - future timestamp rejected :: Tap 24 h in the future is outside the ±60 s freshness window: tap is stale -- timestamp outside window
+[ok] 7. Tap admission - replayed nonce rejected :: Nonce is remembered in the 128-entry FIFO replay memory: replay detected -- nonce already seen
+[ok] 8. Handshake - Tap1 -> Tap2 full-transcript challenge response :: Tap2 response signs LETHE-RESPONSE-v2 || 0x00 || SHA256(canonV2(tap1)) || challenge || LP(receiver) || ring || LP(session)
+[ok] 9. Handshake - 5 sessions agree on keys and derive 5 distinct sets :: 5 handshakes: both devices derive the same master/manifest/receipt keys; 5/5 distinct sessions
+[ok] 10. Key schedule - X25519 + HKDF agreement and v1/v2 domain separation :: X25519 agrees; HKDF(master/manifest/receipt) matches exact v2 domains and differs from v1 AES key
+[ok] 11. FSKE - per-index and per-total chunk keys are distinct :: FSKE HKDF(info=LETHE:v2:FSKE||BE32(i)||BE32(total)) is distinct per index, per total and from master
+[ok] 12. AOTBC - measured formula strong/weak/no-attestation/retries :: 0.985 strong, 0.585 no-attestation (<0.7), retries penalty 0.8, boundaries and strict ranges verified
+[ok] 13. Flight - 200 KiB roundtrip with v2 frames, AAD and manifest MAC :: 200 KiB -> 4 v2 frames (204932 B), nonce/AAD/manifest MAC verified, open + discard-sink verify roundtrip
+[ok] 14. Flight - empty file is zero frames with authenticated manifest :: 0 frames, 0 B ciphertext, SHA-256 of empty bytes, valid manifest MAC, empty open roundtrip
+[ok] 15. PCCP - signature, policyDigest, multi-policy, time-lock and expiry :: Seal/fromJson/signature/policyDigest/multi-policy selection/time-lock and expiry boundaries verified
+[ok] 16. KeySlot - view grants once then crypto-shreds and unlinks :: 1/1 view granted; second attempt destroys key, zeroes and unlinks the slot file
+[ok] 17. TERA - create, verify, self-attest and peer pin :: 105 B record; preimage/signature/owner/ring-hash verified; self-attest and peer-pin rollback gates work
+[ok] 18. CoRDe - PBKDF2 verifier create and REAL/DURESS/NONE classify :: PBKDF2-HMAC-SHA256 salt16/iterations/hash32; classify REAL/DURESS/NONE; disabled default; JSON roundtrip
+[ok] 19. Receipt - HMAC verification and tamper rejection :: HMAC-SHA256 receipt MAC matches the exact formula; tampered/wrong-session/wrong-size/wrong-key checks reject
+[ok] 20. Handshake - measured AOTBC metadata admits strong taps :: Measured aotbc metadata derives trust_score on both taps; strong scores (0.985/1.0) admit and keys agree
+[ok] 21. PCCP - envelope session binding and decoded roundtrip :: Envelope roundtrips; matching session id accepted; mismatched/malformed session id denied
+[ok] 22. Manifest - MAC formula and domain-bound tamper rejection :: Manifest HMAC matches formula and changes with chunk count, size, digest and key
+LETHE v2 self-test | protocol invariants: passed=22 total=22 failed=0
+[SAFE] 1. Wiretap sees only ciphertext; session keys absent from taps :: Ciphertext contains no plaintext marker; master/manifest/receipt keys absent from Tap1/Tap2
+[SAFE] 2. v1 tap replay / domain downgrade rejected :: v1 signature does not verify as v2 and version=1 transport is rejected at decode: unsupported tap version: 1
+[SAFE] 3. Tap signature forgery rejected :: Transcript re-signed by a non-ring-bound key is rejected: tap signature invalid -- not signed by the ring holder
+[SAFE] 4. Swapped ephemeral public key rejected on Tap1 and Tap2 :: Both swapped ephemeral keys break the signed transcript: tap signature invalid -- not signed by the ring holder
+[SAFE] 5. Wrong receiver label rejected on Tap1 and Tap2 :: Addressed device label is enforced on both directions: tap addressed to 'bravo', not this device ('charlie')
+[SAFE] 6. Wrong session id rejected on Tap2 completion :: Cross-wired session id refused before key derivation: session mismatch -- cross-wired transfer
+[SAFE] 7. Challenge mismatch rejected :: Tap2 must echo the original 32-byte challenge: challenge mismatch -- peer signed a different nonce
+[SAFE] 8. Response transcript swap (tap1 hash binding) rejected :: A response signed over another Tap1 hash fails transcript binding: challenge-response failed -- authentication rejected
+[SAFE] 9. Forged ring issuer rejected :: Audit rejects a ring not sealed by the pinned issuer: ring signature invalid -- not made by LETHE
+[SAFE] 10. Cloned ring with alien keystore cannot authenticate :: Copied ring bytes lack the bound device private key: tap signature invalid -- not signed by the ring holder
+[SAFE] 11. Replayed nonce rejected on Tap1 and Tap2 :: Nonce replay memory rejects reuse in both directions: replay detected -- nonce already seen
+[SAFE] 12. Stale timestamp rejected :: Timestamps outside the ±60 s window fail closed: tap is stale -- timestamp outside window
+[SAFE] 13. Weak AOTBC and missing aotbc fail closed :: Weak measured score 0.585 and legacy tap without meta.aotbc are rejected: AOTBC fail-closed: trust score 0.59 < 0.7 -- tap rejected fail-closed
+[SAFE] 14. AOTBC component/trust_score mismatch rejected :: Reported trust_score must match recomputed AOTBC score, malformed components fail closed
+[SAFE] 15. All-zero X25519 peer rejected :: All-zero peer/shared secret rejected before derivation: X25519 peer public key must not be all zero
+[SAFE] 16. Tampered frame byte rejected by GCM tag :: One flipped ciphertext byte with recomputed manifest still fails GCM: chunk tag failed -- file was tampered in flight
+[SAFE] 17. Swapped chunk index/order rejected via nonce and AAD :: Reordering, index tampering and AAD context changes all fail closed: chunk nonce mismatch at frame 0 -- replayed or reordered frame
+[SAFE] 18. Truncated flight (partial frame / missing frames) rejected :: Partial frame and missing frames fail closed: truncated flight -- expected 2 frames, got 1
+[SAFE] 19. Trailing bytes after final frame rejected :: Exact frame count must be consumed; extra bytes reject: trailing bytes after final frame
+[SAFE] 20. Wrong chunk key / FSKE index binding rejected :: Wrong master key fails GCM and FSKE totalChunks is bound: chunk tag failed -- file was tampered in flight
+[SAFE] 21. Manifest MAC tamper rejected :: Forged manifest MAC fails open and envelope verification: manifest MAC invalid -- flight rejected
+[SAFE] 22. Receipt MAC tamper rejected :: Flipped, wrong-session, wrong-size, wrong-key and malformed receipt MACs all fail
+[SAFE] 23. Policy edit invalidates signature and is denied :: Editing max_views from 1 to 999 breaks the PCCP signature: envelope signature invalid -- policy tampered
+[SAFE] 24. Wrong recipient public key rejected :: Cryptographic recipient_pub binding overrides matching label: recipient binding error -- no policy for 'bravo'
+[SAFE] 25. Time-lock future, expired and zero-view policies rejected :: not_before, expires_at and max_views gates deny out-of-policy access: policy not yet valid (time-locked) / policy expired -- access denied by timestamp
+[SAFE] 26. Session-id binding mismatch rejected (PCCP and flight) :: Cross-wired session ids denied in PCCP and flight open: session binding mismatch -- cross-wired transfer
+[SAFE] 27. Multi-policy spoof / no-match rejected :: No-match, matching-label/wrong-pub, and injected policy list all fail closed: recipient binding error -- no policy for 'charlie'
+[SAFE] 28. TERA rollback, clone counter, tampered record and wrong ring binding rejected :: Rollback/replay/tampered bytes/wrong ring binding/truncation all rejected: TERA rollback detected: counter 1 < last seen 2
+[SAFE] 29. CoRDe wrong PIN and tampered verifier rejected :: Wrong PIN returns NONE; tampered hashes, duplicate PINs and malformed vaults fail closed
+[SAFE] 30. Malformed / truncated tap JSON rejected :: 19 malformed/truncated tap transport variants rejected before audit
+LETHE v2 attack battery | within the stated threat model: passed=30 total=30 failed=0
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
