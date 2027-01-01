@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.projectlethe.app.DataV2Test" tests="7" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:32:06" hostname="BENEDICT_LAP" time="0.025">
+<testsuite name="com.projectlethe.app.DataV2Test" tests="7" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:59:08" hostname="BENEDICT_LAP" time="0.053">
   <properties/>
-  <testcase name="buildConfigFieldsAndPocIssuerSelfCheck" classname="com.projectlethe.app.DataV2Test" time="0.002"/>
+  <testcase name="buildConfigFieldsAndPocIssuerSelfCheck" classname="com.projectlethe.app.DataV2Test" time="0.003"/>
   <testcase name="varianceMagnitudeIsConservativeForSmallOrInvalidSamples" classname="com.projectlethe.app.DataV2Test" time="0.003"/>
-  <testcase name="malformedAndForeignRingsAreRejected" classname="com.projectlethe.app.DataV2Test" time="0.005"/>
-  <testcase name="buildConfigPublicKeyDecodesToExactPinnedKey" classname="com.projectlethe.app.DataV2Test" time="0.006"/>
-  <testcase name="provisionRingVerifiesUnderPinnedIssuerPublicKey" classname="com.projectlethe.app.DataV2Test" time="0.006"/>
-  <testcase name="pinnedPublicKeyMatchesSeedDerivedAndTestConstants" classname="com.projectlethe.app.DataV2Test" time="0.001"/>
-  <testcase name="varianceMagnitudeComputesPopulationVariance" classname="com.projectlethe.app.DataV2Test" time="0.001"/>
+  <testcase name="malformedAndForeignRingsAreRejected" classname="com.projectlethe.app.DataV2Test" time="0.011"/>
+  <testcase name="buildConfigPublicKeyDecodesToExactPinnedKey" classname="com.projectlethe.app.DataV2Test" time="0.016"/>
+  <testcase name="provisionRingVerifiesUnderPinnedIssuerPublicKey" classname="com.projectlethe.app.DataV2Test" time="0.011"/>
+  <testcase name="pinnedPublicKeyMatchesSeedDerivedAndTestConstants" classname="com.projectlethe.app.DataV2Test" time="0.002"/>
+  <testcase name="varianceMagnitudeComputesPopulationVariance" classname="com.projectlethe.app.DataV2Test" time="0.003"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

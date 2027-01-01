@@ -12,7 +12,7 @@
         errorLine1="        prefs.edit().putString(KEY, nonces.takeLast(128).joinToString(&quot;,&quot;)).commit()"
         errorLine2="                                                                            ~~~~~~~~">
         <location
-            file="C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\app\src\main\java\com\test-operatorx\lethe\data\ReplayStore.kt"
+            file="C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\app\src\main\java\com\projectlethe\app\data\ReplayStore.kt"
             line="17"
             column="77"/>
     </issue>
@@ -158,7 +158,7 @@
         errorLine1="    modifier: Modifier = Modifier,"
         errorLine2="    ~~~~~~~~">
         <location
-            file="C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\app\src\main\java\com\test-operatorx\lethe\ui\Components.kt"
+            file="C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\app\src\main\java\com\projectlethe\app\ui\Components.kt"
             line="261"
             column="5"/>
     </issue>
@@ -186,7 +186,7 @@
         errorLine1="        mutableStateOf(viewModel.teraStore.ownCounter(currentRing))"
         errorLine2="        ~~~~~~~~~~~~~~">
         <location
-            file="C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\app\src\main\java\com\test-operatorx\lethe\ui\NfcScreen.kt"
+            file="C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\app\src\main\java\com\projectlethe\app\ui\NfcScreen.kt"
             line="159"
             column="9"/>
     </issue>
@@ -202,7 +202,7 @@
         errorLine1="    var scannedRetries by remember { mutableStateOf(0) }"
         errorLine2="                                     ~~~~~~~~~~~~~~">
         <location
-            file="C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\app\src\main\java\com\test-operatorx\lethe\ui\NfcScreen.kt"
+            file="C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\app\src\main\java\com\projectlethe\app\ui\NfcScreen.kt"
             line="179"
             column="38"/>
     </issue>

@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.projectlethe.app.CoreProtocolTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:32:05" hostname="BENEDICT_LAP" time="1.842">
+<testsuite name="com.projectlethe.app.CoreProtocolTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:59:06" hostname="BENEDICT_LAP" time="1.589">
   <properties/>
-  <testcase name="selfTestFifteenInvariants" classname="com.projectlethe.app.CoreProtocolTest" time="1.548"/>
-  <testcase name="attackBatteryFifteenScenarios" classname="com.projectlethe.app.CoreProtocolTest" time="0.17"/>
-  <testcase name="pythonReferenceVectors" classname="com.projectlethe.app.CoreProtocolTest" time="0.112"/>
-  <testcase name="failedSlotDestructionIsNotReportedAsConfirmed" classname="com.projectlethe.app.CoreProtocolTest" time="0.007"/>
+  <testcase name="selfTestFifteenInvariants" classname="com.projectlethe.app.CoreProtocolTest" time="1.355"/>
+  <testcase name="attackBatteryFifteenScenarios" classname="com.projectlethe.app.CoreProtocolTest" time="0.129"/>
+  <testcase name="pythonReferenceVectors" classname="com.projectlethe.app.CoreProtocolTest" time="0.094"/>
+  <testcase name="failedSlotDestructionIsNotReportedAsConfirmed" classname="com.projectlethe.app.CoreProtocolTest" time="0.008"/>
   <system-out><![CDATA[[ok] 1. Phase 1 - identity sign/verify :: Ed25519 32 B public key, 64 B signature, sign/verify round-trip and tamper rejection
 [ok] 2. Phase 2 - ring provisioning + issuer + roundtrip :: 128 bytes of 504; issuer seal valid; pack/unpack stable; POC issuer keypair consistent
 [ok] 3. Phase 2 - stolen/cloned ring cannot authenticate :: Clone carries the genuine issuer seal but cannot produce a signature under the ring-bound device key

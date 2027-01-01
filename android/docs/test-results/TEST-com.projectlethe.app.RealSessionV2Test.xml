@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.projectlethe.app.RealSessionV2Test" tests="10" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:32:07" hostname="BENEDICT_LAP" time="0.616">
+<testsuite name="com.projectlethe.app.RealSessionV2Test" tests="10" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:59:08" hostname="BENEDICT_LAP" time="0.736">
   <properties/>
-  <testcase name="weakAotbcRejectedFailClosed" classname="com.projectlethe.app.RealSessionV2Test" time="0.09"/>
-  <testcase name="fullSendReceiveDerivesMatchingKeysAndVerifiesFlight" classname="com.projectlethe.app.RealSessionV2Test" time="0.106"/>
-  <testcase name="flightMetaDisplayNameMismatchRejected" classname="com.projectlethe.app.RealSessionV2Test" time="0.04"/>
-  <testcase name="forgedReceiptMacRejectedBySender" classname="com.projectlethe.app.RealSessionV2Test" time="0.065"/>
-  <testcase name="receiverRejectsTap1FromRingOtherThanTheNfcPinnedPeer" classname="com.projectlethe.app.RealSessionV2Test" time="0.01"/>
-  <testcase name="senderRejectsTap2FromRingOtherThanTheNfcPinnedPeer" classname="com.projectlethe.app.RealSessionV2Test" time="0.024"/>
-  <testcase name="policyAddressedToOtherRecipientPubRejected" classname="com.projectlethe.app.RealSessionV2Test" time="0.04"/>
-  <testcase name="timeLockedPolicyAcceptedAtReceiptAndEnforcedAtView" classname="com.projectlethe.app.RealSessionV2Test" time="0.067"/>
-  <testcase name="replayedTap1AcrossSessionsRejectedByReplayMemorySnapshot" classname="com.projectlethe.app.RealSessionV2Test" time="0.062"/>
-  <testcase name="tamperedFlightChunkRejectedBeforeAckAndStagedDeleted" classname="com.projectlethe.app.RealSessionV2Test" time="0.103"/>
+  <testcase name="weakAotbcRejectedFailClosed" classname="com.projectlethe.app.RealSessionV2Test" time="0.152"/>
+  <testcase name="fullSendReceiveDerivesMatchingKeysAndVerifiesFlight" classname="com.projectlethe.app.RealSessionV2Test" time="0.128"/>
+  <testcase name="flightMetaDisplayNameMismatchRejected" classname="com.projectlethe.app.RealSessionV2Test" time="0.041"/>
+  <testcase name="forgedReceiptMacRejectedBySender" classname="com.projectlethe.app.RealSessionV2Test" time="0.081"/>
+  <testcase name="receiverRejectsTap1FromRingOtherThanTheNfcPinnedPeer" classname="com.projectlethe.app.RealSessionV2Test" time="0.018"/>
+  <testcase name="senderRejectsTap2FromRingOtherThanTheNfcPinnedPeer" classname="com.projectlethe.app.RealSessionV2Test" time="0.035"/>
+  <testcase name="policyAddressedToOtherRecipientPubRejected" classname="com.projectlethe.app.RealSessionV2Test" time="0.05"/>
+  <testcase name="timeLockedPolicyAcceptedAtReceiptAndEnforcedAtView" classname="com.projectlethe.app.RealSessionV2Test" time="0.05"/>
+  <testcase name="replayedTap1AcrossSessionsRejectedByReplayMemorySnapshot" classname="com.projectlethe.app.RealSessionV2Test" time="0.083"/>
+  <testcase name="tamperedFlightChunkRejectedBeforeAckAndStagedDeleted" classname="com.projectlethe.app.RealSessionV2Test" time="0.09"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

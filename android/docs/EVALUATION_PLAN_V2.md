@@ -30,10 +30,10 @@ Final verified snapshot (2027-01-01, app 2.0.0, versionCode 3):
   `4e109aa6156e6f3133a962836d48890d87c43d651331a6c86c1a743079c053ea`
   (identical in `tools/vectors/`, `app/src/main/assets/`,
   `app/src/test/resources/`); lint 0 errors/13 warnings.
-- APKs: debug 22,355,486 B SHA-256
-  `21B9DBBBB16E8CA4D199AAFB4BA90BC5CE353BD94E50D34DF36C78437793A823`
+- APKs: debug 21,045,844 B SHA-256
+  `33F821232467D01745132A8539B1ED5546FF82A253107468C770A615AA6AB736`
   (factory build, contains documented test seed); release 14,864,391 B
-  SHA-256 `2159172973B958165CFF2514FCA892BC667CBC8AC9714111122B948918329B23`
+  SHA-256 `411642CC66E3AA6B9FEE88081E224C86DE2EB290A8A4C2F20ECD0D5F42DAAC15`
   (verifier-only, no factory seed hex/bytes in DEX, hides v1 legacy suites
   requiring factory provisioning; still debug-signed).
 - Product flow: fully wired v2, hardware-only Android (`AppContainer`,

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.projectlethe.app.V2SelfTestTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:32:08" hostname="BENEDICT_LAP" time="1.525">
+<testsuite name="com.projectlethe.app.V2SelfTestTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:59:10" hostname="BENEDICT_LAP" time="1.316">
   <properties/>
-  <testcase name="pythonReferenceV2Vectors" classname="com.projectlethe.app.V2SelfTestTest" time="0.933"/>
-  <testcase name="selfTestV2Invariants" classname="com.projectlethe.app.V2SelfTestTest" time="0.249"/>
-  <testcase name="attackBatteryV2Scenarios" classname="com.projectlethe.app.V2SelfTestTest" time="0.343"/>
+  <testcase name="pythonReferenceV2Vectors" classname="com.projectlethe.app.V2SelfTestTest" time="0.864"/>
+  <testcase name="selfTestV2Invariants" classname="com.projectlethe.app.V2SelfTestTest" time="0.192"/>
+  <testcase name="attackBatteryV2Scenarios" classname="com.projectlethe.app.V2SelfTestTest" time="0.259"/>
   <system-out><![CDATA[[ok] 1. Vector issuer + sender/receiver ring images match exact 128-byte vectors :: Vector fixture issuer key, both ring images and base64 unpack match the Python reference exactly
 [ok] 2. Identity Ed25519 keys match seed-derived public keys :: Sender and receiver Ed25519 public keys derive byte-for-byte from vector seeds
 [ok] 3. AOTBC cases produce exact reference scores :: 6 AOTBC cases match the Python reference scores

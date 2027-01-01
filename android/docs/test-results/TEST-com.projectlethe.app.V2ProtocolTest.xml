@@ -1,64 +1,64 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.projectlethe.app.V2ProtocolTest" tests="58" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:32:07" hostname="BENEDICT_LAP" time="0.862">
+<testsuite name="com.projectlethe.app.V2ProtocolTest" tests="58" skipped="0" failures="0" errors="0" timestamp="2027-01-01T10:59:09" hostname="BENEDICT_LAP" time="1.0">
   <properties/>
   <testcase name="attack12_responseTranscriptSwapRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.017"/>
-  <testcase name="attack07_forgedRingRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.008"/>
-  <testcase name="invariant08_keyScheduleExactFormula" classname="com.projectlethe.app.V2ProtocolTest" time="0.002"/>
-  <testcase name="attack31_tapJsonAotbcMalformedRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.018"/>
-  <testcase name="invariant11_flightSealOpenRoundtripAllSizes" classname="com.projectlethe.app.V2ProtocolTest" time="0.071"/>
-  <testcase name="attack30_envelopeJsonStrictRejectsMalformed" classname="com.projectlethe.app.V2ProtocolTest" time="0.032"/>
-  <testcase name="invariant19_multiPolicySelection" classname="com.projectlethe.app.V2ProtocolTest" time="0.014"/>
-  <testcase name="invariant22_cordePbkdf2AndClassify" classname="com.projectlethe.app.V2ProtocolTest" time="0.055"/>
-  <testcase name="attack24_wrongSessionBindingRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.01"/>
-  <testcase name="invariant23_domainSeparationV1VsV2" classname="com.projectlethe.app.V2ProtocolTest" time="0.007"/>
-  <testcase name="attack06_aotbcComponentMismatchRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.013"/>
-  <testcase name="attack20_policyEditBreaksSignature" classname="com.projectlethe.app.V2ProtocolTest" time="0.011"/>
-  <testcase name="attack22_notBeforeTimeLockRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.005"/>
-  <testcase name="invariant07_handshakeDerivesIdenticalV2Keys" classname="com.projectlethe.app.V2ProtocolTest" time="0.02"/>
+  <testcase name="attack07_forgedRingRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.005"/>
+  <testcase name="invariant08_keyScheduleExactFormula" classname="com.projectlethe.app.V2ProtocolTest" time="0.005"/>
+  <testcase name="attack31_tapJsonAotbcMalformedRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.017"/>
+  <testcase name="invariant11_flightSealOpenRoundtripAllSizes" classname="com.projectlethe.app.V2ProtocolTest" time="0.086"/>
+  <testcase name="attack30_envelopeJsonStrictRejectsMalformed" classname="com.projectlethe.app.V2ProtocolTest" time="0.042"/>
+  <testcase name="invariant19_multiPolicySelection" classname="com.projectlethe.app.V2ProtocolTest" time="0.007"/>
+  <testcase name="invariant22_cordePbkdf2AndClassify" classname="com.projectlethe.app.V2ProtocolTest" time="0.052"/>
+  <testcase name="attack24_wrongSessionBindingRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.012"/>
+  <testcase name="invariant23_domainSeparationV1VsV2" classname="com.projectlethe.app.V2ProtocolTest" time="0.011"/>
+  <testcase name="attack06_aotbcComponentMismatchRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.016"/>
+  <testcase name="attack20_policyEditBreaksSignature" classname="com.projectlethe.app.V2ProtocolTest" time="0.009"/>
+  <testcase name="attack22_notBeforeTimeLockRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.003"/>
+  <testcase name="invariant07_handshakeDerivesIdenticalV2Keys" classname="com.projectlethe.app.V2ProtocolTest" time="0.014"/>
   <testcase name="attack25_multiPolicyNoMatchRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.018"/>
-  <testcase name="invariant04_policyJsonIncludesNullsAndRoundtrips" classname="com.projectlethe.app.V2ProtocolTest" time="0.001"/>
-  <testcase name="invariant06_tapCanonicalTranscriptLayout" classname="com.projectlethe.app.V2ProtocolTest" time="0.006"/>
-  <testcase name="attack01_malformedTapJsonRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.038"/>
-  <testcase name="invariant01_issuerPinnedKeyAndRingProvisioning" classname="com.projectlethe.app.V2ProtocolTest" time="0.004"/>
+  <testcase name="invariant04_policyJsonIncludesNullsAndRoundtrips" classname="com.projectlethe.app.V2ProtocolTest" time="0.002"/>
+  <testcase name="invariant06_tapCanonicalTranscriptLayout" classname="com.projectlethe.app.V2ProtocolTest" time="0.009"/>
+  <testcase name="attack01_malformedTapJsonRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.045"/>
+  <testcase name="invariant01_issuerPinnedKeyAndRingProvisioning" classname="com.projectlethe.app.V2ProtocolTest" time="0.002"/>
   <testcase name="invariant17_pccpSealFromJsonSignatureIntegrityManifest" classname="com.projectlethe.app.V2ProtocolTest" time="0.009"/>
-  <testcase name="invariant10_handshakeWithMeasuredAotbc" classname="com.projectlethe.app.V2ProtocolTest" time="0.007"/>
+  <testcase name="invariant10_handshakeWithMeasuredAotbc" classname="com.projectlethe.app.V2ProtocolTest" time="0.014"/>
   <testcase name="invariant18_policyTimeLockExpiryBoundaries" classname="com.projectlethe.app.V2ProtocolTest" time="0.012"/>
-  <testcase name="attack17_wrongChunkKeyAndTamperedBodyRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.012"/>
+  <testcase name="attack17_wrongChunkKeyAndTamperedBodyRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.025"/>
   <testcase name="attack19_receiptMacForgeryRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.003"/>
-  <testcase name="invariant03_canonicalJsonMatchesCpython" classname="com.projectlethe.app.V2ProtocolTest" time="0.016"/>
-  <testcase name="invariant16_fileSealOpenAtomicTempRename" classname="com.projectlethe.app.V2ProtocolTest" time="0.06"/>
-  <testcase name="attack02_swappedEphPubFailsSignature" classname="com.projectlethe.app.V2ProtocolTest" time="0.013"/>
-  <testcase name="attack28_cordeSetupAndClassificationAttacks" classname="com.projectlethe.app.V2ProtocolTest" time="0.013"/>
-  <testcase name="attack13_zeroX25519PeerRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.012"/>
+  <testcase name="invariant03_canonicalJsonMatchesCpython" classname="com.projectlethe.app.V2ProtocolTest" time="0.03"/>
+  <testcase name="invariant16_fileSealOpenAtomicTempRename" classname="com.projectlethe.app.V2ProtocolTest" time="0.108"/>
+  <testcase name="attack02_swappedEphPubFailsSignature" classname="com.projectlethe.app.V2ProtocolTest" time="0.042"/>
+  <testcase name="attack28_cordeSetupAndClassificationAttacks" classname="com.projectlethe.app.V2ProtocolTest" time="0.027"/>
+  <testcase name="attack13_zeroX25519PeerRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.017"/>
   <testcase name="invariant26_tapAndEnvelopeJsonRoundtrip" classname="com.projectlethe.app.V2ProtocolTest" time="0.008"/>
-  <testcase name="attack04_staleTimestampRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.014"/>
-  <testcase name="attack21_expiredPolicyRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.01"/>
-  <testcase name="invariant21_teraSelfAttestAndPeerPin" classname="com.projectlethe.app.V2ProtocolTest" time="0.011"/>
-  <testcase name="invariant20_teraRecordLayoutAndVerify" classname="com.projectlethe.app.V2ProtocolTest" time="0.004"/>
+  <testcase name="attack04_staleTimestampRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.011"/>
+  <testcase name="attack21_expiredPolicyRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.014"/>
+  <testcase name="invariant21_teraSelfAttestAndPeerPin" classname="com.projectlethe.app.V2ProtocolTest" time="0.023"/>
+  <testcase name="invariant20_teraRecordLayoutAndVerify" classname="com.projectlethe.app.V2ProtocolTest" time="0.006"/>
   <testcase name="invariant12_emptyFileZeroFrames" classname="com.projectlethe.app.V2ProtocolTest" time="0.003"/>
-  <testcase name="attack23_wrongRecipientPubRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.006"/>
-  <testcase name="attack15_reorderedChunksRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.012"/>
-  <testcase name="attack11_challengeMismatchRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.009"/>
-  <testcase name="attack18_manifestMacForgeryRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.006"/>
-  <testcase name="attack14_tamperedAadContextRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.016"/>
-  <testcase name="invariant05_aotbcFormulaCases" classname="com.projectlethe.app.V2ProtocolTest" time="0.003"/>
-  <testcase name="attack05_weakAotbcRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.014"/>
-  <testcase name="attack08_cloneAlienKeystoreRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.007"/>
-  <testcase name="invariant09_responseCanonicalLayoutAndBinding" classname="com.projectlethe.app.V2ProtocolTest" time="0.003"/>
-  <testcase name="attack27_teraTamperAndWrongRingBindingRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.015"/>
-  <testcase name="invariant14_manifestAndReceiptMacFormula" classname="com.projectlethe.app.V2ProtocolTest" time="0.002"/>
-  <testcase name="attack32_policyDigestMismatchRejectedByAllEnforceOverloads" classname="com.projectlethe.app.V2ProtocolTest" time="0.02"/>
-  <testcase name="invariant15_verifyStagedDiscardSinkAndEnvelopeOpen" classname="com.projectlethe.app.V2ProtocolTest" time="0.038"/>
-  <testcase name="attack10_wrongSessionRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.009"/>
-  <testcase name="attack03_replayedNonceRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.017"/>
-  <testcase name="invariant13_frameFormatNonceAndAad" classname="com.projectlethe.app.V2ProtocolTest" time="0.009"/>
-  <testcase name="invariant24_envelopeSessionBindingAndWildcard" classname="com.projectlethe.app.V2ProtocolTest" time="0.01"/>
+  <testcase name="attack23_wrongRecipientPubRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.011"/>
+  <testcase name="attack15_reorderedChunksRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.017"/>
+  <testcase name="attack11_challengeMismatchRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.006"/>
+  <testcase name="attack18_manifestMacForgeryRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.007"/>
+  <testcase name="attack14_tamperedAadContextRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.013"/>
+  <testcase name="invariant05_aotbcFormulaCases" classname="com.projectlethe.app.V2ProtocolTest" time="0.0"/>
+  <testcase name="attack05_weakAotbcRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.019"/>
+  <testcase name="attack08_cloneAlienKeystoreRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.005"/>
+  <testcase name="invariant09_responseCanonicalLayoutAndBinding" classname="com.projectlethe.app.V2ProtocolTest" time="0.006"/>
+  <testcase name="attack27_teraTamperAndWrongRingBindingRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.017"/>
+  <testcase name="invariant14_manifestAndReceiptMacFormula" classname="com.projectlethe.app.V2ProtocolTest" time="0.005"/>
+  <testcase name="attack32_policyDigestMismatchRejectedByAllEnforceOverloads" classname="com.projectlethe.app.V2ProtocolTest" time="0.026"/>
+  <testcase name="invariant15_verifyStagedDiscardSinkAndEnvelopeOpen" classname="com.projectlethe.app.V2ProtocolTest" time="0.026"/>
+  <testcase name="attack10_wrongSessionRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.005"/>
+  <testcase name="attack03_replayedNonceRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.012"/>
+  <testcase name="invariant13_frameFormatNonceAndAad" classname="com.projectlethe.app.V2ProtocolTest" time="0.008"/>
+  <testcase name="invariant24_envelopeSessionBindingAndWildcard" classname="com.projectlethe.app.V2ProtocolTest" time="0.005"/>
   <testcase name="invariant25_tapFreshnessBoundary" classname="com.projectlethe.app.V2ProtocolTest" time="0.009"/>
-  <testcase name="attack09_wrongReceiverLabelRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.014"/>
-  <testcase name="attack29_v1V2CrossProtocolSignaturesRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.005"/>
-  <testcase name="attack16_truncatedAndTrailingBytesRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.024"/>
-  <testcase name="attack26_teraRollbackAndReplayRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.033"/>
-  <testcase name="invariant02_protocolConstantsAndBytePrimitives" classname="com.projectlethe.app.V2ProtocolTest" time="0.002"/>
+  <testcase name="attack09_wrongReceiverLabelRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.008"/>
+  <testcase name="attack29_v1V2CrossProtocolSignaturesRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.003"/>
+  <testcase name="attack16_truncatedAndTrailingBytesRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.019"/>
+  <testcase name="attack26_teraRollbackAndReplayRejected" classname="com.projectlethe.app.V2ProtocolTest" time="0.024"/>
+  <testcase name="invariant02_protocolConstantsAndBytePrimitives" classname="com.projectlethe.app.V2ProtocolTest" time="0.001"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>
