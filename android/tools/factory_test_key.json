@@ -1,0 +1,5 @@
+{
+  "note": "Debug/factory-test issuer keypair for LETHE v2 POC. NOT a production secret. Release/verifier builds pin only the public key. Production generates a fresh keypair offline with tools/issuer_cli.py init.",
+  "private_key_seed_hex": "5e1f6b2a9c4d8e7f0a3b1c2d4e5f60718293a4b5c6d7e8f90123456789abcdef",
+  "public_key_hex": "95543b1eac77561e58ce8a29290769bcc94342589cdc50acd7de7d733e8dd416"
+}
