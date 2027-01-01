@@ -1,0 +1,29 @@
+# Local reference material and toolchains
+_reference/
+_upstream/
+_tools/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Android / Gradle
+.gradle/
+local.properties
+build/
+app/build/
+*.iml
+.idea/
+.kotlin/
+captures/
+
+# Signing material and local secrets (POC uses debug signing only)
+*.jks
+*.keystore
+keystore.properties
+*.apk
+dist/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
