@@ -9,3 +9,6 @@ run/
 keyslot*
 .nfc_field/
 lethe/issuer.key
+
+# Keep the Kotlin KeySlot source tracked (root runtime-slot ignore rule is case-insensitive on Windows)
+!android/app/src/main/java/com/projectlethe/app/core/KeySlot.kt
