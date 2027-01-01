@@ -1,4 +1,34 @@
-# LETHE — The Ring That Holds the Key to Nothing
+## LETHE v2 Android build (`android/`)
+
+The Android research app in [`android/`](android/) implements **LETHE v2** (`versionName 2.0.0`): an offline, wearable-NFC-anchored file exchange for two Android phones and two NTAG215 rings. The ring carries public issuer-attested identity (and a TERA attestation counter); the file travels separately over an untrusted local link; the session key is derived on both phones and never sent; the key is destroyed after the last permitted view. The Python reference implementation below is unchanged and remains the protocol/reference source.
+
+**Highlights of v2 (vs v0.2.0-poc):**
+
+- **Factory issuer split** — verifier builds pin only the issuer public key; only debug factory builds carry the documented test issuer seed. Offline tool: `android/tools/issuer_cli.py`.
+- **Hardened v2 protocol** — domain-separated Tap1/Tap2 transcripts and full-transcript challenge response, per-chunk FSKE subkeys, deterministic nonces, 164-byte AAD context, authenticated manifest + receipt MACs, PCCP v2 policy digest/session binding/time-lock/multi-policy/`recipient_pub`, pre-accept GCM verification.
+- **TERA + measured AOTBC** — two-record NDEF ring+TERA monotonic counter with rollback rejection; admission score measured from tap timing, accelerometer variance, retries and TERA attestation (fails closed below 0.70; never an HKDF input).
+- **CoRDe** — duress PIN destroys every other package key (confirmed, plus orphan-slot sweep) and shows only the single pre-designated decoy package; disabled by default; corrupt state fails closed; UI hides decoy/duress indicators, shows no package list while locked, and disabling the lock requires the current real PIN (R1).
+- **Hardware-only product flow** — two phones + two rings over NFC pin and Wi-Fi Direct or manual-IP TCP; single-phone simulation, virtual peer and paste-ring fallback are removed from the UI (`CeremonyScreen.kt`/`CeremonyRunner.kt` deleted).
+
+**Quick commands (from `android/`):**
+
+```powershell
+.\gradlew.bat :app:assembleDebug      # factory-enabled debug APK (contains debug factory seed in DEX, expected)
+.\gradlew.bat :app:assembleRelease    # verifier-only, seed-free release APK (debug-signed POC)
+.\gradlew.bat :app:testDebugUnitTest  # JVM tests: 85/85 (v2 + v1 legacy)
+.\gradlew.bat :app:connectedDebugAndroidTest  # instrumentation: 39/39 on API 34 AVD (recorded before UI-only R1)
+.\gradlew.bat :app:lintDebug          # 0 errors, 13 warnings
+python tools/check_v2_reference.py    # Python v2 reference: 33/33 checks
+python tools/issuer_cli.py --help     # offline factory issuer CLI
+```
+
+**Status (2027-01-01, final after security remediation + UI privacy pass + R1):** verified on this tree - **85/85 JVM tests** (re-run after R1), **39/39 Android instrumentation tests on an API 34 emulator** (`smarterphone-test(AVD) - 14`; Keystore, v2 vault ingest/view/erasure/time-lock/tamper, single-decoy CoRDe destruction, CoRDe corrupt-state fail-closed, loopback TCP; recorded before the UI-only R1 change and not re-run after it), **33/33 Python v2 checks**, vector bundle SHA-256 `4e109aa6156e6f3133a962836d48890d87c43d651331a6c86c1a743079c053ea` (816,305 B, 3 identical copies; vector-fixture issuer distinct from the debug factory issuer), lint 0 errors / 13 warnings, debug + release APKs built. Final APKs: debug 22,355,486 B SHA-256 `21B9DBBBB16E8CA4D199AAFB4BA90BC5CE353BD94E50D34DF36C78437793A823`; release 14,864,391 B SHA-256 `2159172973B958165CFF2514FCA892BC667CBC8AC9714111122B948918329B23`. Release seed scan **hits=[]** (no factory seed hex or raw bytes in release entries; release assets contain only the vector-fixture issuer seed); debug contains the factory seed in DEX (expected). Mandatory `meta.aotbc`, single designated decoy with `destroyAllExceptDecoy`, and `manifestKey == HKDF-SHA256(masterKey, sessionId, "LETHE:v2:manifest")` enforcement are in place. **Physical NFC/TERA/AOTBC and Wi-Fi Direct validation on two real phones is still pending** (the emulator has no NFC and did not test Wi-Fi Direct). Not formally verified, not post-quantum, no physical flash sanitisation, not safe for real secrets. Evidence is archived under `android/docs/test-results/`.
+
+Read next: [android/README.md](android/README.md) (build, architecture, issuer CLI, verification snapshot, honest limits) · [android/docs/HARDWARE_TEST_GUIDE.md](android/docs/HARDWARE_TEST_GUIDE.md) (step-by-step two-phone test) · [android/docs/PROTOCOL_V2.md](android/docs/PROTOCOL_V2.md) · [android/docs/SECURITY_V2.md](android/docs/SECURITY_V2.md).
+
+---
+
+# LETHE - The Ring That Holds the Key to Nothing
 
 > **Zero-trust, offline, wearable-NFC-anchored secure file exchange.**
 > Two devices. One tap. A key that is never sent — and then destroyed.
