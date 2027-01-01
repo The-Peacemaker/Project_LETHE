@@ -1,0 +1,89 @@
+name: LETHE Android v2 CI
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'android/**'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-v2:
+    name: Python v2 reference + vector determinism
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install cryptography
+        run: python -m pip install --upgrade pip cryptography
+
+      - name: Run v2 reference self-check (33 checks)
+        run: python android/tools/check_v2_reference.py
+
+      - name: Verify deterministic v2 vectors
+        run: |
+          set -euo pipefail
+          python android/tools/generate_v2_vectors.py --output /tmp/lethe_v2_vectors.json
+          sha256sum android/tools/vectors/lethe_v2_vectors.json /tmp/lethe_v2_vectors.json
+          cmp android/tools/vectors/lethe_v2_vectors.json /tmp/lethe_v2_vectors.json
+          cmp android/tools/vectors/lethe_v2_vectors.json android/app/src/main/assets/lethe_v2_vectors.json
+          cmp android/tools/vectors/lethe_v2_vectors.json android/app/src/test/resources/lethe_v2_vectors.json
+
+  android:
+    name: Android JVM tests + debug/release APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform 34 and build-tools
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Run JVM tests and assemble debug + release APKs
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --console=plain
+
+      - name: Upload test reports and APKs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lethe-android-v2-artifacts
+          path: |
+            android/app/build/test-results/testDebugUnitTest/
+            android/app/build/reports/tests/testDebugUnitTest/
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
+
+  # The legacy root Python self-tests are intentionally not run in CI:
+  # the upstream archive ships issuer.pub without the matching issuer.key and
+  # the root lethe/ package is not part of this clone, so a fresh run can
+  # silently regenerate an issuer fixture (see docs/TESTING.md history).
