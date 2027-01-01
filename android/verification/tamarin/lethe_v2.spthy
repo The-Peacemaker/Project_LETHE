@@ -1,0 +1,762 @@
+/*
+ * LETHE v2 -- symbolic Tamarin model (classical multiset-rewrite).
+ *
+ * STATUS: DRAFT -- NOT YET MACHINE-CHECKED (tamarin-prover not available in
+ * build environment).  No lemma in this file has been proved.  Do not cite
+ * any lemma as verified until `tamarin-prover --prove lethe_v2.spthy` has
+ * been run under a pinned Tamarin version and the output archived.
+ *
+ * Scope: symbolic (Dolev-Yao) model of docs/PROTOCOL_V2.md and
+ * app/src/main/java/com/projectlethe/app/core/v2/*.kt:
+ *   - factory issuer, ring provisioning, out-of-band ring pinning;
+ *   - Tap1/Tap2 v2 signed transcripts, full-transcript response, freshness,
+ *     replay-memory abstraction, AOTBC admission gate abstraction;
+ *   - X25519 ephemeral DH + HKDF-SHA256 key schedule (master/manifest/receipt
+ *     and per-chunk FSKE keys);
+ *   - AEAD frames with AAD binding index/total/session/parties/policy/filename,
+ *     manifest MAC, PCCP envelope signature/policy digest/time predicates;
+ *   - KeySlot live -> used/destroyed erasure state machine;
+ *   - TERA device-signed counter state machine and monotonic peer pin;
+ *   - CoRDe real/duress PIN classification, real-slot destruction, decoy open.
+ *
+ * Explicit abstractions (see README.md):
+ *   - canon/1 is an injective free constructor; lp/be32/be64 are free
+ *     constructors; hkdf/hmac/pbkdf2/policy_digest are one-way free functions;
+ *     aead_enc/aead_dec have only the standard exact-argument decrypt equation.
+ *   - Time is a bounded 3-tick symbolic domain ('t0' < 't1' < 't2'); the
+ *     numeric 60 s window, clock skew and clock rollback are NOT modelled.
+ *   - Replay memory is modelled as a single-use linear token per nonce
+ *     (ideal unbounded memory).  FIFO eviction at 128 entries is NOT modelled.
+ *   - Policy lists are bounded to the primary policy plus empty list ('nil');
+ *     unbounded multi-policy selection is NOT modelled.
+ *   - KeySlot erasure is a cooperating-runtime state machine, not Android
+ *     Keystore/flash sanitisation.
+ *   - AOTBC is a pass/fail admission tag; the numeric score formula and
+ *     physical measurement authenticity are NOT modelled.
+ *   - CoRDe is trace-level only; no diff-equivalence/indistinguishability.
+ */
+
+theory lethe_v2
+begin
+
+builtins: signing, hashing, diffie-hellman
+
+functions: hkdf/3, aead_enc/4, aead_dec/4, hmac/2, pbkdf2/3,
+           canon/1, lp/1, be32/1, be64/1, policy_digest/1,
+           select_policy/3
+
+equations:
+  aead_dec(aead_enc(k, n, m, aad), k, n, aad) = m
+
+macros:
+  tap1_canon(lab, ring, eph, nonce, chall, meta) =
+    canon(<'LETHE-TAP-v2', lp('tap1'), lp(lab), ring, eph, nonce, chall,
+           lp(meta)>)
+  tap2_canon(lab, ring, eph, nonce, chall, meta, resp) =
+    canon(<'LETHE-TAP-v2', lp('tap2'), lp(lab), ring, eph, nonce, chall,
+           lp(meta), resp>)
+  resp_canon(tap1hash, chall, lab, ring, sid) =
+    canon(<'LETHE-RESPONSE-v2', tap1hash, chall, lp(lab), ring, lp(sid)>)
+  chunk_key(master, sid, idx, total) =
+    hkdf(master, sid, <'LETHE:v2:FSKE', be32(idx), be32(total)>)
+  chunk_nonce(sid, idx) = <sid, be32(idx), 'zero32'>
+  chunk_aad(sid, pka, pkb, pd, fn, idx, total) =
+    <'LETHE:v2:AAD', sid, pka, pkb, pd, h(fn), be32(idx), be32(total)>
+  manifest_mac(manifest, sid, size, total, digest) =
+    hmac(manifest, <'LETHE:v2:manifest', sid, be64(size), be32(total), digest>)
+  receipt_mac(receipt, sid, mmac, size) =
+    hmac(receipt, <'LETHE:v2:receipt', sid, mmac, be64(size)>)
+  mkpolicy(mv, nb, exp, rcpt, rpub, dest) =
+    <'policy', mv, nb, exp, rcpt, rpub, dest>
+  mkpolicyset(pol) = <pol, 'nil'>
+  tera_pre(oid, rh, c) = <'LETHE:TERA:v2', '0x02', oid, rh, be64(c)>
+  tera_rec(oid, rh, c, sig) = <'0x02', oid, rh, c, sig>
+
+/* ====================================================================== */
+/* Setup, issuer, provisioning, ring pinning                              */
+/* ====================================================================== */
+
+rule GenerateIssuer:
+  [ Fr(~isk) ]
+  -->
+  [ !IssuerKey(~isk), !IssuerPub(pk(~isk)) ]
+
+rule ProvisionDevice:
+  [ !IssuerKey(~isk), Fr(~sk), Fr(~oid), Fr(~rc), Fr(~lab) ]
+  let rec = h(<'LETHE:v2:recovery', ~rc>)
+      sigRing = sign(<'LETHE:v2:ring', ~oid, pk(~sk), rec>, ~isk)
+      ring = <~oid, pk(~sk), rec, sigRing>
+      rh = h(ring)
+      tera0 = tera_rec(~oid, rh, 'c0',
+                 sign(tera_pre(~oid, rh, 'c0'), ~sk))
+  --[ DeviceProvisioned(pk(~sk), ~oid),
+      TeraCreated(pk(~sk), ~oid, rh, 'c0') ]->
+  [ !DeviceKey(~sk, pk(~sk)),
+    !Label(pk(~sk), ~lab),
+    !Ring(pk(~sk), ring),
+    Tera(pk(~sk), 'c0', tera0),
+    LocalCounter(pk(~sk), 'c0'),
+    TeraLastSeen(pk(~sk), 'c0') ]
+
+rule PinRing:
+  [ !Ring(pkx, <oidx, pkx, recx, sigx>), !IssuerPub(ipk) ]
+  --[ Eq(verify(sigx, <'LETHE:v2:ring', oidx, pkx, recx>, ipk), true),
+      RingPinned(pkx, <oidx, pkx, recx, sigx>) ]->
+  [ !Pinned(pkx, <oidx, pkx, recx, sigx>) ]
+
+rule RuleCompromiseDevice:
+  [ !DeviceKey(~sk, pkx) ]
+  --[ CorruptDevice(pkx) ]->
+  [ Out(~sk) ]
+
+/* ====================================================================== */
+/* Bounded symbolic time domain and policy time predicates                */
+/* ====================================================================== */
+
+rule TimeInit:
+  [ Fr(~tinit) ]
+  --[ TimeDomainInit(~tinit),
+      NearDeclared('t0','t0'), NearDeclared('t0','t1'),
+      NearDeclared('t1','t0'), NearDeclared('t1','t1'),
+      NearDeclared('t1','t2'), NearDeclared('t2','t1'),
+      NearDeclared('t2','t2'),
+      LeDeclared('t0','t0'), LeDeclared('t0','t1'), LeDeclared('t0','t2'),
+      LeDeclared('t1','t1'), LeDeclared('t1','t2'),
+      LeDeclared('t2','t2') ]->
+  [ !Now('t0'), !Now('t1'), !Now('t2'),
+    !Near('t0','t0'), !Near('t0','t1'),
+    !Near('t1','t0'), !Near('t1','t1'),
+    !Near('t1','t2'), !Near('t2','t1'),
+    !Near('t2','t2'),
+    !Le('t0','t0'), !Le('t0','t1'), !Le('t0','t2'),
+    !Le('t1','t1'), !Le('t1','t2'),
+    !Le('t2','t2'),
+    !TimeBound('null'), !TimeBound('t0'), !TimeBound('t1'), !TimeBound('t2') ]
+
+rule TimeLockNull:
+  [ !Now(now) ]
+  -->
+  [ !TimeLockOk(now, 'null') ]
+
+rule TimeLockPass:
+  [ !Now(now), !Le(nb, now) ]
+  -->
+  [ !TimeLockOk(now, nb) ]
+
+rule ExpiryNull:
+  [ !Now(now) ]
+  -->
+  [ !ExpiryOk(now, 'null') ]
+
+rule ExpiryPass:
+  [ !Now(now), !Le(now, exp) ]
+  -->
+  [ !ExpiryOk(now, exp) ]
+
+/* ====================================================================== */
+/* AOTBC admission gate (symbolic pass/fail abstraction)                  */
+/* ====================================================================== */
+
+rule AotbcMeasurePass:
+  [ Fr(~seed) ]
+  --[ AotbcMeasured('pass') ]->
+  [ !AotbcPass('ok') ]
+
+rule AotbcMeasureFail:
+  [ Fr(~seed) ]
+  --[ AotbcMeasured('fail') ]->
+  [ !AotbcFail('fail') ]
+
+/* ====================================================================== */
+/* Tap1 / Tap2 v2 handshake                                               */
+/* ====================================================================== */
+
+rule SenderTap1:
+  [ !DeviceKey(~ska, pka),
+    !Ring(pka, ringA),
+    !Label(pka, labA),
+    !Label(pkb, labB),
+    !Pinned(pkb, ringB),
+    !Now(ts),
+    !AotbcPass('ok'),
+    Fr(~ephA), Fr(~nonceA), Fr(~chall), Fr(~sid) ]
+  let meta1 = <'meta', labA, labB, ~sid, ts, 'pass'>
+      canon1 = tap1_canon(labA, ringA, g^~ephA, ~nonceA, ~chall, meta1)
+      sig1 = sign(canon1, ~ska)
+  --[ AotbcAccepted(pka, pkb, ~sid),
+      Tap1Sent(pka, pkb, labA, labB, ~sid, ~chall, g^~ephA, ~nonceA,
+               ringA, ringB) ]->
+  [ Out(<'tap1', ringA, g^~ephA, ~nonceA, ~chall, meta1, sig1>),
+    SenderState(~ska, pka, pkb, labA, labB, ~ephA, ~sid, ~chall,
+                ~nonceA, ringA, ringB, ts, canon1),
+    NonceToken(~nonceA) ]
+
+rule ReceiverTap2:
+  [ !DeviceKey(~skb, pkb),
+    !Ring(pkb, ringB),
+    !Label(pkb, labB),
+    !IssuerPub(ipk),
+    !Now(now),
+    !Near(now, ts),
+    !AotbcPass('ok'),
+    NonceToken(nonceA),
+    In(<'tap1', <oidA, pka, recA, sigRingA>, g^ephA, nonceA, chall,
+         <'meta', labA, labB, sid, ts, 'pass'>, sig1>),
+    Fr(~ephB), Fr(~nonceB) ]
+  let ringA = <oidA, pka, recA, sigRingA>
+      meta1 = <'meta', labA, labB, sid, ts, 'pass'>
+      canon1 = tap1_canon(labA, ringA, g^ephA, nonceA, chall, meta1)
+      tap1Hash = h(canon1)
+      respCanon = resp_canon(tap1Hash, chall, labB, ringB, sid)
+      resp = sign(respCanon, ~skb)
+      meta2 = <'meta', labB, labA, sid, now, 'pass'>
+      canon2 = tap2_canon(labB, ringB, g^~ephB, ~nonceB, chall, meta2,
+                          resp)
+      sig2 = sign(canon2, ~skb)
+      shared = g^(~ephB * ephA)
+      master = hkdf(shared, sid, 'LETHE:v2:master')
+      manifest = hkdf(master, sid, 'LETHE:v2:manifest')
+      receipt = hkdf(master, sid, 'LETHE:v2:receipt')
+  --[ Eq(verify(sigRingA, <'LETHE:v2:ring', oidA, pka, recA>, ipk), true),
+      Eq(verify(sig1, canon1, pka), true),
+      FreshnessOk('tap1', ts, now),
+      AotbcAccepted(pka, pkb, sid),
+      Tap1Accepted(pka, pkb, labA, labB, sid, chall, g^ephA, nonceA,
+                   ringA, ringB, ts, now),
+      Tap1NonceAccepted(pka, pkb, sid, nonceA),
+      Tap2Sent(pka, pkb, labA, labB, sid, chall, g^ephA, g^~ephB,
+               nonceA, ~nonceB, ringA, ringB, canon1, canon2),
+      ReceiverHandshake(pka, pkb, labA, labB, sid, chall, g^ephA, g^~ephB,
+                        nonceA, ~nonceB, ringA, ringB, canon1, canon2),
+      SecretMaster(pka, pkb, sid, master),
+      SecretManifest(pka, pkb, sid, manifest),
+      SecretReceipt(pka, pkb, sid, receipt),
+      KeySet(pka, pkb, sid, master, manifest, receipt) ]->
+  [ Out(<'tap2', ringB, g^~ephB, ~nonceB, chall, meta2, sig2, resp>),
+    !SessionKeys(pka, pkb, sid, master, manifest, receipt),
+    NonceToken(~nonceB) ]
+
+rule SenderComplete:
+  [ SenderState(~ska, pka, pkb, labA, labB, ~ephA, sid, chall, nonceA,
+                ringA, ringB, ts1, canon1),
+    !DeviceKey(~ska, pka),
+    !Now(now2),
+    !Near(now2, ts2),
+    !AotbcPass('ok'),
+    NonceToken(nonceB),
+    In(<'tap2', ringB, g^ephB, nonceB, chall,
+         <'meta', labB, labA, sid, ts2, 'pass'>, sig2, resp>) ]
+  let meta2 = <'meta', labB, labA, sid, ts2, 'pass'>
+      canon2 = tap2_canon(labB, ringB, g^ephB, nonceB, chall, meta2, resp)
+      respCanon = resp_canon(h(canon1), chall, labB, ringB, sid)
+      shared = g^(~ephA * ephB)
+      master = hkdf(shared, sid, 'LETHE:v2:master')
+      manifest = hkdf(master, sid, 'LETHE:v2:manifest')
+      receipt = hkdf(master, sid, 'LETHE:v2:receipt')
+  --[ Eq(verify(sig2, canon2, pkb), true),
+      Eq(verify(resp, respCanon, pkb), true),
+      FreshnessOk('tap2', ts2, now2),
+      AotbcAccepted(pka, pkb, sid),
+      Tap2Accepted(pka, pkb, sid, ts2, now2),
+      Tap2NonceAccepted(pka, pkb, sid, nonceB),
+      HandshakeComplete(pka, pkb, labA, labB, sid, chall, g^~ephA, g^ephB,
+                        nonceA, nonceB, ringA, ringB, canon1, canon2),
+      SecretMaster(pka, pkb, sid, master),
+      SecretManifest(pka, pkb, sid, manifest),
+      SecretReceipt(pka, pkb, sid, receipt),
+      KeySet(pka, pkb, sid, master, manifest, receipt) ]->
+  [ !SessionKeys(pka, pkb, sid, master, manifest, receipt) ]
+
+rule RuleCompromiseSession:
+  [ !SessionKeys(pka, pkb, sid, master, manifest, receipt) ]
+  --[ CorruptSession(pka, pkb, sid) ]->
+  [ Out(master), Out(manifest), Out(receipt) ]
+
+/* ====================================================================== */
+/* PCCP envelope, FSKE flight, AAD, manifest MAC, staged open             */
+/* ====================================================================== */
+
+rule SenderStartFlight:
+  [ !SessionKeys(pka, pkb, sid, master, manifest, receipt),
+    !DeviceKey(~ska, pka),
+    !Label(pka, labA),
+    !Label(pkb, labB),
+    !TimeBound(nb),
+    !TimeBound(exp),
+    Fr(~fn), Fr(~dg), Fr(~sz), Fr(~tot) ]
+  let policy = mkpolicy('1', nb, exp, labB, pkb, 'cryptographic_erasure')
+      policyset = mkpolicyset(policy)
+      pd = policy_digest(policyset)
+      mmac = manifest_mac(manifest, sid, ~sz, ~tot, ~dg)
+      unsigned = <'v2', ~fn, pka, sid, pd, ~dg, mmac, ~sz, ~tot, policyset>
+      pccpSig = sign(<'LETHE:PCCP:v2', unsigned>, ~ska)
+  --[ EnvelopeSigned(pka, sid, policyset, pd, ~fn, ~dg, mmac, ~sz, ~tot,
+                    pccpSig) ]->
+  [ Out(<unsigned, pccpSig>),
+    !SenderFlight(~ska, pka, pkb, sid, master, manifest, receipt,
+                  policyset, pd, ~fn, ~dg, mmac, ~sz, ~tot, labA, labB) ]
+
+rule SenderSealChunk:
+  [ !SenderFlight(~ska, pka, pkb, sid, master, manifest, receipt,
+                  policyset, pd, fn, dg, mmac, sz, tot, labA, labB),
+    Fr(~pt), Fr(~idx) ]
+  let ck = chunk_key(master, sid, ~idx, tot)
+      nonce = chunk_nonce(sid, ~idx)
+      aad = chunk_aad(sid, pka, pkb, pd, fn, ~idx, tot)
+      ct = aead_enc(ck, nonce, ~pt, aad)
+      frame = <'0x02', nonce, ct>
+  --[ Sealed(pka, pkb, sid, ~idx, tot, ~pt, aad, ct),
+      ChunkKeyDerived(pka, pkb, sid, ~idx, tot, ck) ]->
+  [ Out(frame),
+    FrameToken(pka, pkb, sid, ~idx, tot) ]
+
+rule ReceiverVerifyEnvelope:
+  [ !SessionKeys(pka, pkb, sid, master, manifest, receipt),
+    !Label(pkb, labB),
+    !Now(now),
+    !TimeLockOk(now, nb),
+    !ExpiryOk(now, exp),
+    In(< <'v2', fn, pka, sid, pd, dg, mmac, sz, tot,
+          < <'policy', mv, nb, exp, rcpt, rpub, dest>, policies>>,
+        pccpSig >) ]
+  let policy = mkpolicy(mv, nb, exp, rcpt, rpub, dest)
+      policyset = mkpolicyset(policy)
+  --[ Eq(verify(pccpSig,
+                <'LETHE:PCCP:v2',
+                 <'v2', fn, pka, sid, pd, dg, mmac, sz, tot, policyset>>,
+                pka), true),
+      Eq(policy_digest(policyset), pd),
+      Eq(manifest_mac(manifest, sid, sz, tot, dg), mmac),
+      Eq(rcpt, labB),
+      Eq(rpub, pkb),
+      Eq(dest, 'cryptographic_erasure'),
+      Eq(mv, '1'),
+      Eq(policies, 'nil'),
+      EnvelopeVerified(pka, pkb, sid, policyset, pd, fn, dg, mmac, sz,
+                       tot, now),
+      ManifestVerified(pka, pkb, sid, sz, tot, dg, mmac),
+      PolicyAllows(pka, pkb, sid, policyset, policy, mv, nb, exp, rcpt,
+                   rpub, dest, now),
+      TimeLockChecked(now, nb),
+      ExpiryChecked(now, exp) ]->
+  [ !VerifiedEnvelope(pka, pkb, sid, master, manifest, receipt,
+                      policyset, policy, pd, fn, dg, mmac, sz, tot,
+                      now, labB) ]
+
+rule ReceiverOpenChunk:
+  [ !VerifiedEnvelope(pka, pkb, sid, master, manifest, receipt,
+                      policyset, policy, pd, fn, dg, mmac, sz, tot,
+                      now, labB),
+    FrameToken(pka, pkb, sid, idx, tot),
+    In(<'0x02', chunk_nonce(sid, idx),
+         aead_enc(chunk_key(master, sid, idx, tot),
+                  chunk_nonce(sid, idx), pt,
+                  chunk_aad(sid, pka, pkb, pd, fn, idx, tot))>) ]
+  let ck = chunk_key(master, sid, idx, tot)
+      nonce = chunk_nonce(sid, idx)
+      aad = chunk_aad(sid, pka, pkb, pd, fn, idx, tot)
+      ct = aead_enc(ck, nonce, pt, aad)
+  --[ ReceiverAccepted(pka, pkb, sid, master, idx, tot, pt, aad, ct),
+      ChunkKeyDerived(pka, pkb, sid, idx, tot, ck),
+      FrameTotalBound(pka, pkb, sid, idx, tot),
+      PlaintextReleased(pka, pkb, sid, labB, policyset, policy, fn, idx,
+                        pt, now) ]->
+  [ ]
+
+/* ====================================================================== */
+/* KeySlot state machine (cooperating runtime abstraction)                */
+/* ====================================================================== */
+
+rule CreateSlot:
+  [ Fr(~k), Fr(~pkg) ]
+  --[ SlotCreated(~pkg) ]->
+  [ KeySlot(~pkg, ~k, 'live') ]
+
+rule OpenSlot:
+  [ KeySlot(pkg, k, 'live') ]
+  --[ SlotOpened(pkg, k), KeyReleased(pkg, k) ]->
+  [ KeySlot(pkg, k, 'used') ]
+
+rule DestroySlot:
+  [ KeySlot(pkg, k, state) ]
+  --[ SlotDestroyed(pkg) ]->
+  [ ]
+
+rule ExpireSlot:
+  [ KeySlot(pkg, k, state) ]
+  --[ SlotExpired(pkg) ]->
+  [ ]
+
+/* ====================================================================== */
+/* TERA counter state machine and AOTBC cap                               */
+/* ====================================================================== */
+
+rule TeraDomainInit:
+  [ Fr(~ti) ]
+  --[ TeraDomainInit(~ti),
+      TeraNextDeclared('c0','c1'), TeraNextDeclared('c1','c2'),
+      TeraLeDeclared('c0','c0'), TeraLeDeclared('c0','c1'),
+      TeraLeDeclared('c0','c2'), TeraLeDeclared('c1','c1'),
+      TeraLeDeclared('c1','c2'), TeraLeDeclared('c2','c2'),
+      TeraLtDeclared('c0','c1'), TeraLtDeclared('c0','c2'),
+      TeraLtDeclared('c1','c2') ]->
+  [ !TeraNext('c0','c1'), !TeraNext('c1','c2'),
+    !TeraLe('c0','c0'), !TeraLe('c0','c1'), !TeraLe('c0','c2'),
+    !TeraLe('c1','c1'), !TeraLe('c1','c2'), !TeraLe('c2','c2'),
+    !TeraLt('c0','c1'), !TeraLt('c0','c2'), !TeraLt('c1','c2') ]
+
+rule TeraSelfAttest:
+  [ Tera(pkx, c, rec),
+    LocalCounter(pkx, c),
+    !DeviceKey(~sk, pkx),
+    !Ring(pkx, <oid, pkx, recRing, sigRing>),
+    !TeraNext(c, c') ]
+  let ring = <oid, pkx, recRing, sigRing>
+      rh = h(ring)
+      rec2 = tera_rec(oid, rh, c',
+                 sign(tera_pre(oid, rh, c'), ~sk))
+  --[ TeraIncremented(pkx, oid, rh, c, c'),
+      TeraCreated(pkx, oid, rh, c') ]->
+  [ Tera(pkx, c', rec2),
+    LocalCounter(pkx, c') ]
+
+rule TeraPeerPin:
+  [ In(<'0x02', oid2, rh2, c, sigT>),
+    !Ring(pkx, <oid, pkx, recRing, sigRing>),
+    TeraLastSeen(pkx, last),
+    !TeraLe(last, c) ]
+  let ring = <oid, pkx, recRing, sigRing>
+      rh = h(ring)
+  --[ Eq(oid2, oid),
+      Eq(rh2, rh),
+      Eq(verify(sigT, tera_pre(oid2, rh2, c), pkx), true),
+      TeraPinned(pkx, oid, rh, last, c) ]->
+  [ TeraLastSeen(pkx, c) ]
+
+rule TeraMissing:
+  [ !Ring(pkx, ringx) ]
+  --[ TeraMissing(pkx),
+      AttestationFalse(pkx),
+      AotbcCapped(pkx, '0.6') ]->
+  [ ]
+
+/* ====================================================================== */
+/* CoRDe PIN vault, duress destruction and decoy open                     */
+/* ====================================================================== */
+
+rule CordeSetup:
+  [ !DeviceKey(~sk, pkx),
+    Fr(~realPin), Fr(~duressPin), Fr(~saltR), Fr(~saltD),
+    Fr(~decoyId), Fr(~rk), Fr(~dk) ]
+  let realHash = pbkdf2(~realPin, ~saltR, '120000')
+      duressHash = pbkdf2(~duressPin, ~saltD, '120000')
+  --[ CordeEnabled(pkx, ~decoyId) ]->
+  [ !PinVault(pkx, realHash, duressHash, ~saltR, ~saltD, ~decoyId),
+    !PinSecret(pkx, ~realPin, ~duressPin),
+    RealSlot(pkx, ~rk),
+    DecoySlot(pkx, ~dk) ]
+
+rule UserEntersDuressPin:
+  [ !PinSecret(pkx, realPin, duressPin) ]
+  --[ PinEntered(pkx, duressPin) ]->
+  [ PinInput(pkx, duressPin) ]
+
+rule UserEntersRealPin:
+  [ !PinSecret(pkx, realPin, duressPin) ]
+  --[ PinEntered(pkx, realPin) ]->
+  [ PinInput(pkx, realPin) ]
+
+rule CordeDuressDestroy:
+  [ !PinVault(pkx, realHash, duressHash, saltR, saltD, decoyId),
+    PinInput(pkx, pin),
+    RealSlot(pkx, rk),
+    DecoySlot(pkx, dk) ]
+  --[ Eq(pbkdf2(pin, saltD, '120000'), duressHash),
+      PinClassified(pkx, 'DURESS'),
+      PinHashMatched(pkx, 'DURESS'),
+      RealSlotDestroyed(pkx, rk),
+      DuressBranch(pkx, decoyId, rk, dk),
+      DecoyOpened(pkx, decoyId, dk) ]->
+  [ ]
+
+rule CordeRealOpen:
+  [ !PinVault(pkx, realHash, duressHash, saltR, saltD, decoyId),
+    PinInput(pkx, pin),
+    RealSlot(pkx, rk) ]
+  --[ Eq(pbkdf2(pin, saltR, '120000'), realHash),
+      PinClassified(pkx, 'REAL'),
+      PinHashMatched(pkx, 'REAL'),
+      RealVaultOpen(pkx, rk) ]->
+  [ ]
+
+/* ====================================================================== */
+/* Lemmas -- DRAFT, NOT YET MACHINE-CHECKED                               */
+/* ====================================================================== */
+
+lemma executable:
+  exists-trace
+  "Ex pka pkb labA labB sid chall ephA ephB nA nB ringA ringB canon1 canon2 #i.
+     HandshakeComplete(pka, pkb, labA, labB, sid, chall, ephA, ephB, nA, nB,
+                       ringA, ringB, canon1, canon2) @ i"
+
+lemma executable_flight:
+  exists-trace
+  "Ex pka pkb sid labB policyset policy fn idx pt now #i.
+     PlaintextReleased(pka, pkb, sid, labB, policyset, policy, fn, idx, pt,
+                       now) @ i"
+
+lemma executable_tera:
+  exists-trace
+  "Ex pkx oid rh c c' #i.
+     TeraIncremented(pkx, oid, rh, c, c') @ i"
+
+lemma executable_corde:
+  exists-trace
+  "Ex pkx decoyId rk dk #i.
+     DuressBranch(pkx, decoyId, rk, dk) @ i"
+
+lemma agreement_sender:
+  "All pka pkb labA labB sid chall ephA ephB nA nB ringA ringB canon1 canon2 #i.
+     HandshakeComplete(pka, pkb, labA, labB, sid, chall, ephA, ephB, nA, nB,
+                       ringA, ringB, canon1, canon2) @ i
+     ==> ((Ex #j. Tap1Sent(pka, pkb, labA, labB, sid, chall, ephA, nA,
+                           ringA, ringB) @ j & j < i)
+        & (Ex #j. Tap2Sent(pka, pkb, labA, labB, sid, chall, ephA, ephB,
+                           nA, nB, ringA, ringB, canon1, canon2) @ j & j < i))
+       | (Ex #j. CorruptDevice(pka) @ j)
+       | (Ex #j. CorruptDevice(pkb) @ j)"
+
+lemma agreement_receiver:
+  "All pka pkb labA labB sid chall ephA ephB nA nB ringA ringB canon1 canon2 #i.
+     Tap2Sent(pka, pkb, labA, labB, sid, chall, ephA, ephB, nA, nB,
+              ringA, ringB, canon1, canon2) @ i
+     ==> (Ex #j. Tap1Sent(pka, pkb, labA, labB, sid, chall, ephA, nA,
+                          ringA, ringB) @ j & j < i)
+       | (Ex #j. CorruptDevice(pka) @ j)
+       | (Ex #j. CorruptDevice(pkb) @ j)"
+
+lemma agreement_sender_injective:
+  "All pka pkb labA labB sid chall ephA ephB nA nB ringA ringB canon1 canon2 #i #j.
+     HandshakeComplete(pka, pkb, labA, labB, sid, chall, ephA, ephB, nA, nB,
+                       ringA, ringB, canon1, canon2) @ i
+   & HandshakeComplete(pka, pkb, labA, labB, sid, chall, ephA, ephB, nA, nB,
+                       ringA, ringB, canon1, canon2) @ j
+     ==> i = j"
+
+lemma agreement_receiver_injective:
+  "All pka pkb labA labB sid chall ephA ephB nA nB ringA ringB canon1 canon2 #i #j.
+     Tap2Sent(pka, pkb, labA, labB, sid, chall, ephA, ephB, nA, nB,
+              ringA, ringB, canon1, canon2) @ i
+   & Tap2Sent(pka, pkb, labA, labB, sid, chall, ephA, ephB, nA, nB,
+              ringA, ringB, canon1, canon2) @ j
+     ==> i = j"
+
+lemma secrecy_master:
+  "All pka pkb sid master #i.
+     SecretMaster(pka, pkb, sid, master) @ i
+     ==> not (Ex #j. K(master) @ j)
+       | (Ex #j. CorruptSession(pka, pkb, sid) @ j)
+       | (Ex #j. CorruptDevice(pka) @ j)
+       | (Ex #j. CorruptDevice(pkb) @ j)"
+
+lemma secrecy_manifest:
+  "All pka pkb sid manifest #i.
+     SecretManifest(pka, pkb, sid, manifest) @ i
+     ==> not (Ex #j. K(manifest) @ j)
+       | (Ex #j. CorruptSession(pka, pkb, sid) @ j)
+       | (Ex #j. CorruptDevice(pka) @ j)
+       | (Ex #j. CorruptDevice(pkb) @ j)"
+
+lemma secrecy_receipt:
+  "All pka pkb sid receipt #i.
+     SecretReceipt(pka, pkb, sid, receipt) @ i
+     ==> not (Ex #j. K(receipt) @ j)
+       | (Ex #j. CorruptSession(pka, pkb, sid) @ j)
+       | (Ex #j. CorruptDevice(pka) @ j)
+       | (Ex #j. CorruptDevice(pkb) @ j)"
+
+lemma secrecy_chunk:
+  "All pka pkb sid idx total ck #i.
+     ChunkKeyDerived(pka, pkb, sid, idx, total, ck) @ i
+     ==> not (Ex #j. K(ck) @ j)
+       | (Ex #j. CorruptSession(pka, pkb, sid) @ j)
+       | (Ex #j. CorruptDevice(pka) @ j)
+       | (Ex #j. CorruptDevice(pkb) @ j)"
+
+lemma key_separation:
+  "All pka pkb sid master manifest receipt #i.
+     KeySet(pka, pkb, sid, master, manifest, receipt) @ i
+     ==> not(master = manifest)
+       & not(master = receipt)
+       & not(manifest = receipt)"
+
+lemma chunk_key_separation:
+  "All pka pkb sid idx1 total1 idx2 total2 ck1 ck2 #i #j.
+     ChunkKeyDerived(pka, pkb, sid, idx1, total1, ck1) @ i
+   & ChunkKeyDerived(pka, pkb, sid, idx2, total2, ck2) @ j
+   & (not(idx1 = idx2) | not(total1 = total2))
+     ==> not(ck1 = ck2)"
+
+lemma aead_integrity:
+  "All pka pkb sid master idx total pt aad ct #i.
+     ReceiverAccepted(pka, pkb, sid, master, idx, total, pt, aad, ct) @ i
+     ==> (Ex #j. Sealed(pka, pkb, sid, idx, total, pt, aad, ct) @ j & j < i)
+       | (Ex #j. K(master) @ j)"
+
+lemma no_frame_reorder:
+  "All pka pkb sid master idx total pt aad ct #i.
+     ReceiverAccepted(pka, pkb, sid, master, idx, total, pt, aad, ct) @ i
+     ==> (Ex #j. Sealed(pka, pkb, sid, idx, total, pt, aad, ct) @ j & j < i)
+       | (Ex #j. K(master) @ j)"
+
+lemma frame_total_binding:
+  "All pka pkb sid idx total #i.
+     FrameTotalBound(pka, pkb, sid, idx, total) @ i
+     ==> Ex #j policyset pd fn dg mmac sz now.
+           EnvelopeVerified(pka, pkb, sid, policyset, pd, fn, dg, mmac, sz,
+                            total, now) @ j"
+
+lemma manifest_binding:
+  "All pka pkb sid sz tot dg mmac #i.
+     ManifestVerified(pka, pkb, sid, sz, tot, dg, mmac) @ i
+     ==> (Ex #j policyset pd fn sig.
+            EnvelopeSigned(pka, sid, policyset, pd, fn, dg, mmac, sz, tot,
+                           sig) @ j & j < i)
+       | (Ex #j. CorruptDevice(pka) @ j)"
+
+lemma policy_authorization:
+  "All pka pkb sid labB policyset policy fn idx pt now #i.
+     PlaintextReleased(pka, pkb, sid, labB, policyset, policy, fn, idx, pt,
+                       now) @ i
+     ==> (Ex #j pd dg mmac sz tot sig.
+            EnvelopeSigned(pka, sid, policyset, pd, fn, dg, mmac, sz, tot,
+                           sig) @ j & j < i)
+       & (Ex #j mv nb exp rcpt rpub dest.
+            PolicyAllows(pka, pkb, sid, policyset, policy, mv, nb, exp,
+                         rcpt, rpub, dest, now) @ j
+            & j < i
+            & rcpt = labB
+            & rpub = pkb
+            & dest = 'cryptographic_erasure'
+            & mv = '1'
+            & (Ex #k. TimeLockChecked(now, nb) @ k)
+            & (Ex #k. ExpiryChecked(now, exp) @ k))"
+
+lemma policy_tamper:
+  "All pka pkb sid labB policyset policy fn idx pt now #i.
+     PlaintextReleased(pka, pkb, sid, labB, policyset, policy, fn, idx, pt,
+                       now) @ i
+     ==> (Ex #j pd dg mmac sz tot.
+            EnvelopeVerified(pka, pkb, sid, policyset, pd, fn, dg, mmac, sz,
+                             tot, now) @ j & j < i)
+       & (Ex #j pd dg mmac sz tot sig.
+            EnvelopeSigned(pka, sid, policyset, pd, fn, dg, mmac, sz, tot,
+                           sig) @ j & j < i)"
+
+lemma policy_time_lock:
+  "All pka pkb sid policyset policy mv nb exp rcpt rpub dest now #i.
+     PolicyAllows(pka, pkb, sid, policyset, policy, mv, nb, exp, rcpt, rpub,
+                  dest, now) @ i
+     ==> (nb = 'null') | (Ex #j. LeDeclared(nb, now) @ j)"
+
+lemma policy_expiry:
+  "All pka pkb sid policyset policy mv nb exp rcpt rpub dest now #i.
+     PolicyAllows(pka, pkb, sid, policyset, policy, mv, nb, exp, rcpt, rpub,
+                  dest, now) @ i
+     ==> (exp = 'null') | (Ex #j. LeDeclared(now, exp) @ j)"
+
+lemma freshness_tap1:
+  "All pka pkb labA labB sid chall ephA nonceA ringA ringB ts now #i.
+     Tap1Accepted(pka, pkb, labA, labB, sid, chall, ephA, nonceA,
+                  ringA, ringB, ts, now) @ i
+     ==> (Ex #j. FreshnessOk('tap1', ts, now) @ j)
+       & (Ex #j. NearDeclared(ts, now) @ j)"
+
+lemma freshness_tap2:
+  "All pka pkb sid ts now #i.
+     Tap2Accepted(pka, pkb, sid, ts, now) @ i
+     ==> (Ex #j. FreshnessOk('tap2', ts, now) @ j)
+       & (Ex #j. NearDeclared(ts, now) @ j)"
+
+lemma replay_reject_tap1:
+  "All pka pkb1 pkb2 sid nonceA #i #j.
+     Tap1NonceAccepted(pka, pkb1, sid, nonceA) @ i
+   & Tap1NonceAccepted(pka, pkb2, sid, nonceA) @ j
+     ==> i = j"
+
+lemma replay_reject_tap2:
+  "All pka pkb1 pkb2 sid nonceB #i #j.
+     Tap2NonceAccepted(pka, pkb1, sid, nonceB) @ i
+   & Tap2NonceAccepted(pka, pkb2, sid, nonceB) @ j
+     ==> i = j"
+
+lemma aotbc_gate_tap1:
+  "All pka pkb labA labB sid chall ephA nonceA ringA ringB ts now #i.
+     Tap1Accepted(pka, pkb, labA, labB, sid, chall, ephA, nonceA,
+                  ringA, ringB, ts, now) @ i
+     ==> Ex #j. AotbcAccepted(pka, pkb, sid) @ j"
+
+lemma aotbc_gate_tap2:
+  "All pka pkb sid ts now #i.
+     Tap2Accepted(pka, pkb, sid, ts, now) @ i
+     ==> Ex #j. AotbcAccepted(pka, pkb, sid) @ j"
+
+lemma erasure_no_key:
+  "not (Ex pkg k #i #j.
+          SlotDestroyed(pkg) @ i & KeyReleased(pkg, k) @ j & i < j)"
+
+lemma view_bound:
+  "All pkg k #i #j.
+     SlotOpened(pkg, k) @ i & SlotOpened(pkg, k) @ j ==> i = j"
+
+lemma tera_monotonic:
+  "All pkx oid rh c c' #i.
+     TeraIncremented(pkx, oid, rh, c, c') @ i
+     ==> Ex #j. TeraNextDeclared(c, c') @ j"
+
+lemma tera_no_rollback:
+  "All pkx oid rh last c #i.
+     TeraPinned(pkx, oid, rh, last, c) @ i
+     ==> Ex #j. TeraLeDeclared(last, c) @ j"
+
+lemma tera_binding:
+  "All pkx oid rh last c #i.
+     TeraPinned(pkx, oid, rh, last, c) @ i
+     ==> (Ex #j. TeraCreated(pkx, oid, rh, c) @ j)
+       | (Ex #j. CorruptDevice(pkx) @ j)"
+
+lemma tera_missing_caps_aotbc:
+  "All pkx #i.
+     TeraMissing(pkx) @ i
+     ==> (Ex #j. AttestationFalse(pkx) @ j)
+       & (Ex #j. AotbcCapped(pkx, '0.6') @ j)"
+
+lemma corde_classify_sound:
+  "All pkx decoyId rk dk #i.
+     DuressBranch(pkx, decoyId, rk, dk) @ i
+     ==> (Ex #j. PinHashMatched(pkx, 'DURESS') @ j)
+       & (Ex #j. PinClassified(pkx, 'DURESS') @ j)"
+
+lemma corde_real_classify_sound:
+  "All pkx rk #i.
+     RealVaultOpen(pkx, rk) @ i
+     ==> (Ex #j. PinHashMatched(pkx, 'REAL') @ j)
+       & (Ex #j. PinClassified(pkx, 'REAL') @ j)"
+
+lemma corde_duress_destroy:
+  "All pkx decoyId rk dk #i.
+     DuressBranch(pkx, decoyId, rk, dk) @ i
+     ==> Ex #j. RealSlotDestroyed(pkx, rk) @ j & j = i"
+
+lemma corde_duress_releases_decoy:
+  "All pkx decoyId rk dk #i.
+     DuressBranch(pkx, decoyId, rk, dk) @ i
+     ==> Ex #j. DecoyOpened(pkx, decoyId, dk) @ j & j = i"
+
+lemma corde_no_real_key:
+  "All pkx decoyId rk dk #i #j.
+     DuressBranch(pkx, decoyId, rk, dk) @ i
+   & RealVaultOpen(pkx, rk) @ j
+     ==> j < i"
+
+end

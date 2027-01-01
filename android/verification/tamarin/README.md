@@ -1,0 +1,203 @@
+# LETHE v2 Tamarin Model
+
+**STATUS: DRAFT — NOT YET MACHINE-CHECKED (tamarin-prover not available in build environment).**
+
+No lemma in `lethe_v2.spthy` has been run through Tamarin. This directory is a
+best-effort, syntax-oriented model written against the Tamarin multiset-rewrite
+syntax; it has **not** been parsed, type-checked, proved, or falsified by
+`tamarin-prover`. Do not describe LETHE v2 as "formally verified",
+"Tamarin-proven", or "machine-checked" until a clean run is archived here.
+
+## Files
+
+- `lethe_v2.spthy` — classical multiset-rewrite theory covering provisioning,
+  Tap1/Tap2, X25519 + HKDF key schedule, PCCP envelope, FSKE/AAD flight,
+  KeySlot erasure state, TERA counters, CoRDe trace branches.
+- `run.sh` — detects `tamarin-prover`, runs `--prove`, tees to `output.txt`,
+  exits `2` if the tool is missing.
+- `Makefile` — `verify`, `executable`, `check`, `clean` targets with the same
+  missing-tool behaviour.
+- `output.txt` — only produced by a real Tamarin run; **absent in this draft**.
+
+## How to run
+
+### Local (preferred)
+
+Pin a Tamarin version (planned target: 1.8.x; record the exact version and
+commit in any later result):
+
+```sh
+command -v tamarin-prover
+tamarin-prover --version
+./run.sh
+# or
+make verify
+```
+
+`run.sh` writes raw output to `output.txt`. Archive the version, command,
+date, and per-lemma status alongside it. If a lemma fails, keep the
+counterexample trace rather than weakening the claim silently.
+
+### Docker (if a pinned Tamarin image is available)
+
+The build environment here has no running Docker daemon and no local Tamarin
+image, so this was not exercised. With your own pinned image:
+
+```sh
+export TAMARIN_IMAGE="<your-pinned-tamarin-image>"
+docker run --rm -v "$PWD":/work -w /work "$TAMARIN_IMAGE" \
+  tamarin-prover --prove tamarin/lethe_v2.spthy | tee tamarin/output.txt
+```
+
+Do not use an unpinned `latest` image for archived evidence.
+
+## Scope (what the model attempts to represent)
+
+Aligned with `docs/PROTOCOL_V2.md`, `docs/THREAT_MODEL_V2.md`,
+`docs/TAMARIN_PLAN_V2.md`, and `core/v2/*.kt`:
+
+- **Provisioning / ring**: issuer keypair; device Ed25519 key; ring
+  `(owner_id, device_pub, recovery_hash, issuer_sig)`; issuer seal check;
+  out-of-band ring pinning event (`PinRing` / `RingPinned`).
+- **Tap1/Tap2**: domain-separated canonical transcripts (`LETHE-TAP-v2`),
+  full-transcript response (`LETHE-RESPONSE-v2`) over Tap1 hash, challenge,
+  receiver id, receiver ring and session; Tap2 signature covers `response`;
+  freshness/address/label checks; AOTBC pass/fail admission tag; single-use
+  nonce-token abstraction of replay memory.
+- **Key schedule**: ephemeral X25519 via builtin DH (`g^(x*y)`), HKDF free
+  function for master/manifest/receipt and per-chunk FSKE key with
+  `be32(index)`, `be32(total)`; key-separation lemmas.
+- **PCCP + flight**: sender-signed envelope with policy set and policy digest;
+  receiver recomputes `policy_digest(policySet)` (matching the implemented
+  §5 fix) and checks session, recipient pub, time lock/expiry, destruction
+  mode; AEAD frame key/nonce/AAD includes session, both device public keys,
+  policy digest, filename hash, index and total; manifest MAC over
+  size/total/digest; per-frame token; plaintext release only after envelope
+  verification.
+- **KeySlot**: `live -> used` on open, `DestroySlot`/`ExpireSlot` consume the
+  slot; erasure and single-open lemmas.
+- **TERA**: device-signed 105-byte record domain `LETHE:TERA:v2` with owner
+  and ring hash; bounded counter domain `c0 < c1 < c2`; owner self-attest
+  increments; peer pin requires `last <= c`; missing/invalid TERA emits
+  `AttestationFalse` and `AotbcCapped(..., '0.6')`.
+- **CoRDe**: real/duress PIN PBKDF2 hashes; duress branch checks duress hash
+  first, consumes and destroys the real slot, opens the decoy; real branch
+  checks real hash; trace lemmas only.
+- **Adversary**: standard Dolev-Yao network plus explicit `CorruptDevice` and
+  `CorruptSession` rules for conditional statements. Rings are public;
+  pinning is modelled as a trusted out-of-band event.
+
+## Assumptions and symbolic abstractions
+
+- `builtins: signing, hashing, diffie-hellman`. Ed25519 is symbolic
+  EUF-CMA (`sign`/`verify`/`pk`); X25519 is symbolic DH with no small-order
+  points in the term algebra (zero/low-order rejection is assumed, not
+  derived; the implementation checks it and tests cover it). Low-order/zero
+  peers are excluded by matching `g^y` patterns and are **not** modelled as a
+  separate rejection event.
+- `hkdf/3`, `hmac/2`, `pbkdf2/3`, `canon/1`, `lp/1`, `be32/1`, `be64/1`,
+  `policy_digest/1` are free constructors with no inverse/destructor equations
+  (one-way/PRF/injective abstraction). `aead_enc/4`/`aead_dec/4` have only the
+  exact-key/nonce/AAD decrypt equation; the open rule pattern-matches the
+  ciphertext term to avoid total-function decryption artifacts.
+- **Time**: bounded three-tick symbolic domain `'t0' < 't1' < 't2'` with
+  `Near` and `Le` facts generated by `TimeInit`. Freshness is a
+  near-tick relation, not the real 60-second numeric window; clock skew,
+  rollback, and boundary arithmetic are not modelled (covered by tests).
+- **Replay memory**: modelled as a linear `NonceToken(nonce)` issued once per
+  fresh nonce and consumed by acceptance (ideal unbounded memory). The
+  128-entry FIFO and post-eviction replay within 60 s are **not** modelled;
+  do not claim replay resistance beyond the ideal token abstraction.
+- **Policy lists**: only the primary policy plus empty list (`'nil'`) is
+  modelled; multi-policy ordering/selection (`select_policy/3` declared but
+  not exercised) is not proved. `max_views` is restricted to `'1'` in the
+  envelope rule. View-count semantics beyond the single-use KeySlot state are
+  not proved.
+- **KeySlot / TERA / CoRDe** are cooperating-runtime state machines. KeySlot
+  destruction is an atomic transition, not Android Keystore deletion or
+  flash sanitisation. TERA's local counter is trusted app-private state;
+  rollback of both tag and local counter is out of scope. CoRDe PBKDF2
+  guessing cost and app-layer wiring are out of scope; only trace properties
+  are attempted, not coercion-resistance/indistinguishability.
+- **AOTBC** is only a pass/fail tag tied to `!AotbcPass('ok')`; the numeric
+  formula, `attestation` measurement authenticity and physical relay
+  resistance are not modelled. The model does not prove AOTBC is unrelated to
+  KDF beyond the rules not passing the score into HKDF.
+- **Canonical JSON / strict parsers / framing / NFC / TCP** are not modelled;
+  `canon/1` is injective by term construction. Cross-language vectors and
+  parser tests are implementation evidence only.
+- **Corruption**: `CorruptDevice` exposes the device signing key;
+  `CorruptSession` exposes session keys. Agreement lemmas are conditioned on
+  no device corruption; secrecy lemmas on no device/session corruption.
+  Compromise of ephemerals, app-private state, or the issuer key is not
+  otherwise modelled (issuer key is uncompromised by assumption).
+
+## Expected lemma list
+
+Existence/sanity:
+
+- `executable` — handshake reaches `HandshakeComplete`.
+- `executable_flight` — envelope verification and chunk open reach
+  `PlaintextReleased`.
+- `executable_tera` — TERA self-attest increments.
+- `executable_corde` — duress branch fires.
+
+Agreement / key secrecy:
+
+- `agreement_sender`, `agreement_receiver`
+- `agreement_sender_injective`, `agreement_receiver_injective`
+- `secrecy_master`, `secrecy_manifest`, `secrecy_receipt`, `secrecy_chunk`
+- `key_separation`, `chunk_key_separation`
+
+AEAD / stream / envelope / policy:
+
+- `aead_integrity`, `no_frame_reorder`, `frame_total_binding`,
+  `manifest_binding`
+- `policy_authorization`, `policy_tamper`, `policy_time_lock`,
+  `policy_expiry`
+
+Freshness / replay / admission:
+
+- `freshness_tap1`, `freshness_tap2`
+- `replay_reject_tap1`, `replay_reject_tap2`
+- `aotbc_gate_tap1`, `aotbc_gate_tap2`
+
+Erasure / TERA / CoRDe:
+
+- `erasure_no_key`, `view_bound`
+- `tera_monotonic`, `tera_no_rollback`, `tera_binding`,
+  `tera_missing_caps_aotbc`
+- `corde_classify_sound`, `corde_real_classify_sound`,
+  `corde_duress_destroy`, `corde_duress_releases_decoy`,
+  `corde_no_real_key`
+
+**All of the above are intended obligations only; none has been verified.**
+
+## What this model cannot establish
+
+Even after a clean Tamarin run, results concern only the symbolic protocol
+model under the assumptions above. They do **not** establish:
+
+- computational security (Ed25519/X25519/HKDF/HMAC/AES-GCM reductions);
+- Android Keystore/TEE behaviour, key deletion irreversibility, memory wiping,
+  GC copies, flash/NAND sanitisation, NIST SP 800-88 claims;
+- AOTBC physical measurement authenticity, relay/distance bounding, or
+  hardware NFC/NDEF/TCP/framing behaviour;
+- canonical JSON parser equivalence or strict-decode implementation;
+- PBKDF2 guessing cost, CoRDe strong indistinguishability/coercion
+  resistance, or UI/storage-observable differences;
+- TERA simultaneous-clone prevention or rollback of the app-private counter;
+- unbounded replay memory, unbounded multi-policy lists, real time/clock
+  behaviour, DoS/liveness, side channels, post-quantum security;
+- security of a malicious receiver that skips policy/KeySlot enforcement or
+  copies plaintext/keys after a permitted view.
+
+## Status ledger
+
+| Item | Status |
+|---|---|
+| Tamarin available in build environment | No (`Get-Command tamarin-prover` failed; WSL bash and Docker daemon unavailable) |
+| `lethe_v2.spthy` parsed by Tamarin | No |
+| Any lemma proved | No |
+| `output.txt` produced | No (intentionally absent) |
+| Overall | **DRAFT — NOT YET MACHINE-CHECKED** |
