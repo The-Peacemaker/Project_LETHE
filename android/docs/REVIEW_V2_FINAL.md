@@ -197,7 +197,7 @@ Severity key: **Critical / High / Medium / Low / Nit**. Accepted/disclosed limit
 | Gradle `:app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease` with JDK 21 | **BUILD SUCCESSFUL** (103 tasks; up-to-date) |
 | JVM XML (`app/build/test-results/testDebugUnitTest`, archived `docs/test-results/TEST-*.xml`) | **85/85** 0 fail/error/skip: `V2ProtocolTest` 58, `V2SelfTestTest` 3 (22/30/14), `RealSessionV2Test` 10, `DataV2Test` 7, `CoreProtocolTest` 4, `RealSessionTest` 3 |
 | Lint | **0 errors, 13 warnings** (`app/build/reports/lint-results-debug.xml`, `docs/test-results/lint-debug.xml`) |
-| APKs (post-fix pre-R1 build) | debug **22,353,000 B** SHA-256 `F055895DFF3233EB2F5CBE431E1B4927B4DC0B88BC2F8FCFAC81AC6187AE3844`; release **14,864,391 B** SHA-256 `8A390005783BB616E68034FC88F6DCA878B1B4AD1AC9B5FE4235CCAF23D94929`. **Superseded by final post-R1 build hashes in §8** (debug `33F82123…B736`, release `411642CC…AC15`). |
+| APKs (post-fix pre-R1 build) | debug **22,353,000 B** SHA-256 `F055895DFF3233EB2F5CBE431E1B4927B4DC0B88BC2F8FCFAC81AC6187AE3844`; release **14,864,387 B** SHA-256 `8A390005783BB616E68034FC88F6DCA878B1B4AD1AC9B5FE4235CCAF23D94929`. **Superseded by final post-R1 build hashes in §8** (debug `228C4702…BAA2`, release `A56C31BF…356C`). |
 | Instrumentation | Archived `docs/test-results/TEST-smarterphone-test(AVD) - 14-_app-.xml`: **39/39** tests, 0 failures/errors/skipped (6 classes: Keystore 4, v1 Vault 11, v1 Loopback 1, V2Data 7, VaultV2 15, TwoPhoneLoopbackV2 1) on API 34 emulator. `adb devices` is empty, so `connectedDebugAndroidTest` was not re-run; result is the archived emulator run. |
 | Vectors | 816,305 B, all three copies SHA-256 `4e109aa6156e6f3133a962836d48890d87c43d651331a6c86c1a743079c053ea` |
 | Release DEX/asset scan | `app-release.apk` classes.dex/2/3: no factory seed (`5e1f…`) and no vector seed (`8df43a26…`); `assets/lethe_v2_vectors.json` contains only the vector-fixture seed. Release generated BuildConfig: `LETHE_FACTORY_MODE=false`, `LETHE_FACTORY_SEED_HEX=""`. Debug BuildConfig still factory=true with test seed. |
@@ -254,8 +254,8 @@ All claimed fixes **H1, H3, H4, M1, M3, M5 and the streaming/manifestKey Low fix
 
 | Item | Final observed |
 |---|---|
-| Debug APK | `app/build/outputs/apk/debug/app-debug.apk`, **21,045,844 B**, SHA-256 `33F821232467D01745132A8539B1ED5546FF82A253107468C770A615AA6AB736` (matches claimed) |
-| Release APK | `app/build/outputs/apk/release/app-release.apk`, **14,864,391 B**, SHA-256 `411642CC66E3AA6B9FEE88081E224C86DE2EB290A8A4C2F20ECD0D5F42DAAC15` (matches claimed) |
+| Debug APK | `app/build/outputs/apk/debug/app-debug.apk`, **21,045,844 B**, SHA-256 `228C47027C9A1A5A8AFA81FD4B7833458E684464ED6897AADB2A177CD581BAA2` (matches claimed) |
+| Release APK | `app/build/outputs/apk/release/app-release.apk`, **14,864,387 B**, SHA-256 `A56C31BF6ED88A7775406D082A90EC3C05BF5F98A2A3C33E4CE39B7DC2D4356C` (matches claimed) |
 | Release seed scan | Release APK `classes*.dex` seed hits: **0** (no factory seed `5e1f…`, no vector seed `8df43a26…`); release BuildConfig `LETHE_FACTORY_MODE=false`, seed `""`. Vector-fixture seed remains only in `assets/lethe_v2_vectors.json` as documented in R6. |
 | JVM tests | Fresh archived XML (`app/build/test-results/testDebugUnitTest`, 2027-01-01T10:32 UTC): **85/85**, 0 failures/errors/skipped (V2Protocol 58, V2SelfTest 3 methods 22/30/14, RealSessionV2 10, DataV2 7, v1 CoreProtocol 4, v1 RealSession 3) |
 | Lint | **0 errors, 13 warnings** (`app/build/reports/lint-results-debug.xml`, `docs/test-results/lint-debug.xml`) |

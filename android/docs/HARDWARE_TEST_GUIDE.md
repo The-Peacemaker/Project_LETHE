@@ -27,7 +27,7 @@ Use the **debug** APK on both phones tonight. Debug builds are **factory-enabled
 # From the repo's android/ directory (Windows; use ./gradlew on macOS/Linux)
 .\gradlew.bat :app:assembleDebug
 # APK: app\build\outputs\apk\debug\app-debug.apk
-# 2027-01-01 final build (after R1): 21,045,844 bytes, SHA-256 33F821232467D01745132A8539B1ED5546FF82A253107468C770A615AA6AB736
+# 2027-01-01 final build (after R1): 21,045,844 bytes, SHA-256 228C47027C9A1A5A8AFA81FD4B7833458E684464ED6897AADB2A177CD581BAA2
 
 # Install on each connected phone (repeat per serial, or use adb -s <serial>)
 adb install -r app\build\outputs\apk\debug\app-debug.apk
@@ -58,7 +58,7 @@ Label the two rings physically: **Ring A** belongs to **Phone A**, **Ring B** be
 
 ### B. Release verifier build (optional / issuer-custody check)
 
-1. Install `app-release.apk` (verifier-only; still debug-signed for installation). 2027-01-01 final build (after R1): 14,864,391 bytes, SHA-256 `411642CC66E3AA6B9FEE88081E224C86DE2EB290A8A4C2F20ECD0D5F42DAAC15`. This build is seed-free: no factory seed hex or raw bytes are in the APK entries (release seed scan hits=[]; release assets contain only the vector-fixture issuer seed in the committed vectors).
+1. Install `app-release.apk` (verifier-only; still debug-signed for installation). 2027-01-01 final build (after R1): 14,864,387 bytes, SHA-256 `A56C31BF6ED88A7775406D082A90EC3C05BF5F98A2A3C33E4CE39B7DC2D4356C`. This build is seed-free: no factory seed hex or raw bytes are in the APK entries (release seed scan hits=[]; release assets contain only the vector-fixture issuer seed in the committed vectors).
 2. On first launch the app creates an identity but **cannot provision a ring**; it shows the recovery screen **“The vault could not open”** with the message that no ring is provisioned and an **Import ring image** field.
 3. Open **Device** if you are past that screen, or stay on the recovery screen. Copy the phone's **Public key** (64 hex chars) from the Device screen. (If you are on the recovery screen, tap **Retry** after noting the key is not shown there; simplest is to use the factory build to read the device key first, or read it from the debug build's Device screen.)
 4. On a PC, provision a ring for that device key with the factory tool (the shipped debug factory key is documented test material, **not a secret**):

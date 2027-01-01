@@ -86,7 +86,7 @@ HKDF_INFO = b"LETHE:AES256-GCM:v1"
 # AES-256-GCM flight
 FLIGHT_CHUNK_SIZE = 64 * 1024
 FLIGHT_PLAINTEXT_LENGTH = 70_000
-FLIGHT_PLAINTEXT_LABEL = "LETHE reference flight plaintext v1"
+FLIGHT_PLAINTEXT_LABEL = "LETHE reference flight plaintext v1 rev2"
 FLIGHT_NONCES = [
     bytes.fromhex("000102030405060708090a0b"),
     bytes.fromhex("0c0d0e0f1011121314151617"),
@@ -869,3 +869,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

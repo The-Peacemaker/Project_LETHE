@@ -108,8 +108,8 @@ python tools/generate_v2_vectors.py
 
 | APK | Size | SHA-256 |
 |---|---|---|
-| `app/build/outputs/apk/debug/app-debug.apk` | 21,045,844 bytes | `33F821232467D01745132A8539B1ED5546FF82A253107468C770A615AA6AB736` |
-| `app/build/outputs/apk/release/app-release.apk` | 14,864,391 bytes | `411642CC66E3AA6B9FEE88081E224C86DE2EB290A8A4C2F20ECD0D5F42DAAC15` |
+| `app/build/outputs/apk/debug/app-debug.apk` | 21,045,844 bytes | `228C47027C9A1A5A8AFA81FD4B7833458E684464ED6897AADB2A177CD581BAA2` |
+| `app/build/outputs/apk/release/app-release.apk` | 14,864,387 bytes | `A56C31BF6ED88A7775406D082A90EC3C05BF5F98A2A3C33E4CE39B7DC2D4356C` |
 
 These are the final builds after the security remediation, UI privacy pass and R1 fix. **Seed scan (final release APK, hits=[]):** the release APK entries contain **no factory seed hex or raw bytes**; the release assets vector file contains only the vector-fixture issuer seed (`8df43a26…7060e2`), not the factory seed (`5e1f6b2a…abcdef`). The debug APK contains the factory seed in its DEX (expected for a debug factory build).
 

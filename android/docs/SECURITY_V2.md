@@ -25,7 +25,7 @@ Nothing in this document is a security proof. Deterministic attack batteries, cr
 | Vector-fixture issuer | Separate test-only key: seed `8df43a263d7e2b71538b3819041e9dd74930b595aba24406901355e03f7060e2`, pub `98e5a656bd340e693042c15fc61593c931e2cf3c1f910b275a2e20b1f90c8642`; never in `BuildConfig` and not the pinned verifier issuer |
 | Debug factory issuer | Seed `5e1f6b2a9c4d8e7f0a3b1c2d4e5f60718293a4b5c6d7e8f90123456789abcdef`, pub `95543b1eac77561e58ce8a29290769bcc94342589cdc50acd7de7d733e8dd416`; compiled into debug DEX only (factory build) |
 | Release verifier | `LETHE_FACTORY_MODE=false`, empty seed; release APK contains **no** factory seed hex/bytes and hides v1 legacy suites that require factory provisioning; pins issuer public key only and imports factory-provisioned ring images |
-| APKs | Debug: 21,045,844 B, SHA-256 `33F821232467D01745132A8539B1ED5546FF82A253107468C770A615AA6AB736`. Release: 14,864,391 B, SHA-256 `411642CC66E3AA6B9FEE88081E224C86DE2EB290A8A4C2F20ECD0D5F42DAAC15`. Release is still debug-signed (POC convenience). |
+| APKs | Debug: 21,045,844 B, SHA-256 `228C47027C9A1A5A8AFA81FD4B7833458E684464ED6897AADB2A177CD581BAA2`. Release: 14,864,387 B, SHA-256 `A56C31BF6ED88A7775406D082A90EC3C05BF5F98A2A3C33E4CE39B7DC2D4356C`. Release is still debug-signed (POC convenience). |
 | Lint | `0 errors, 13 warnings` |
 | Tamarin | Draft model/runner/README in `verification/tamarin/`; **not parsed/proved**; no `output.txt` |
 

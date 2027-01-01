@@ -107,8 +107,8 @@ Expected: `BUILD SUCCESSFUL`.
 
 | APK | Path | Size | SHA-256 (2027-01-01) |
 |---|---|---|---|
-| Debug (factory-enabled) | `app/build/outputs/apk/debug/app-debug.apk` | 21,045,844 bytes | `33F821232467D01745132A8539B1ED5546FF82A253107468C770A615AA6AB736` |
-| Release (verifier-only, seed-free) | `app/build/outputs/apk/release/app-release.apk` | 14,864,391 bytes | `411642CC66E3AA6B9FEE88081E224C86DE2EB290A8A4C2F20ECD0D5F42DAAC15` |
+| Debug (factory-enabled) | `app/build/outputs/apk/debug/app-debug.apk` | 21,045,844 bytes | `228C47027C9A1A5A8AFA81FD4B7833458E684464ED6897AADB2A177CD581BAA2` |
+| Release (verifier-only, seed-free) | `app/build/outputs/apk/release/app-release.apk` | 14,864,387 bytes | `A56C31BF6ED88A7775406D082A90EC3C05BF5F98A2A3C33E4CE39B7DC2D4356C` |
 
 These are the final builds after the instrumentation-driven vault fix (`VaultStoreV2` create/ingest enforce `manifestKey == HKDF-SHA256(masterKey, sessionId, "LETHE:v2:manifest")`), the security remediation, the UI privacy pass and the R1 fix (disabling the vault lock requires the current real PIN). R1 is UI-only: the JVM suite (85/85), lint (0/13) and both APK builds were re-verified after R1; instrumentation was not re-run after R1 (recorded 39/39 before it).
 

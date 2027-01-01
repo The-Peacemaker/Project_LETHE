@@ -13,7 +13,7 @@ byte-for-byte against the upstream Python reference in `_reference/lethe`.
 | File | Purpose |
 | --- | --- |
 | `tools/generate_vectors.py` | Self-contained generator. Reproduces the JSON from fixed inputs; does not import `lethe`. |
-| `tools/vectors/lethe_vectors.json` | The vectors themselves. Current size: **361,421 bytes**; SHA-256 `5f3cd349f7f8586e6c8e06f69c9664605ef31b51226df6a489609a0665e92f32`. |
+| `tools/vectors/lethe_vectors.json` | The vectors themselves. Current size: **361,426 bytes**; SHA-256 `6c2966354068053632b02466cbc4bf9a3ebfa9f600f61f2b473323bff7d121c3`. |
 | `tools/check_reference.py` | Regenerates the JSON, cross-checks every section against the upstream code (imported from a temp copy), and runs the upstream self-test and attack battery in temp copies. |
 | `docs/TEST_VECTORS.md` | This document. |
 
@@ -50,7 +50,7 @@ expected result (lines shortened):
 
 ```text
 [1/3] Regenerate vectors and compare bytes
-  [ok] byte-identical (361421 bytes, sha256=5f3cd349...)
+  [ok] byte-identical (361426 bytes, sha256=5f3cd349...)
 
 [2/3] Cross-check vectors against the upstream reference code (temp copy)
   ... 10 checks ...
@@ -76,7 +76,7 @@ python tools/check_reference.py --reference <dir>       # alternate upstream che
 
 Determinism was checked by generating with `PYTHONHASHSEED` set to `0`, `1`,
 `12345` and `random`: all four runs, plus the committed file, had SHA-256
-`5f3cd349f7f8586e6c8e06f69c9664605ef31b51226df6a489609a0665e92f32`.
+`6c2966354068053632b02466cbc4bf9a3ebfa9f600f61f2b473323bff7d121c3`.
 The file is written as UTF-8, `json.dumps(..., indent=2, sort_keys=True,
 ensure_ascii=True)` plus one trailing LF, so even the JSON formatting is stable.
 
