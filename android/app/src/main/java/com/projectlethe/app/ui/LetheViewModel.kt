@@ -14,10 +14,13 @@ import com.projectlethe.app.core.toHex
 import com.projectlethe.app.core.v2.AotbcInput
 import com.projectlethe.app.core.v2.PinClass
 import com.projectlethe.app.core.v2.PolicyV2
+import com.projectlethe.app.core.v2.RevocationError
 import com.projectlethe.app.core.v2.TeraV2
 import com.projectlethe.app.core.v2.TransferV2
 import com.projectlethe.app.core.v2.V2
 import com.projectlethe.app.core.wipe
+import com.projectlethe.app.data.BiometricGate
+import com.projectlethe.app.data.CoRDeVaultOps
 import com.projectlethe.app.data.DeviceIdentity
 import com.projectlethe.app.data.LogEntry
 import com.projectlethe.app.data.PackageSummaryV2
@@ -40,6 +43,7 @@ import com.projectlethe.app.selftest.V2VectorChecks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +67,36 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
 
     /** TERA counter store used by the NFC ring screen for owner attestation. */
     val teraStore: TeraStore get() = container.teraStore
+
+    /**
+     * Biometric/device-credential gate bound to the current FragmentActivity
+     * by the Compose root (D-BIO). In debug builds [BiometricGate.requireUserAuth]
+     * returns true immediately; release builds require a real prompt and fail
+     * closed when the authenticator is missing or authentication fails.
+     */
+    private var biometricAuthenticator: (suspend (String, String) -> Boolean)? = null
+
+    fun setBiometricAuthenticator(authenticator: (suspend (String, String) -> Boolean)?) {
+        biometricAuthenticator = authenticator
+    }
+
+    /**
+     * Fail-closed signing gate. Must be awaited before any operation that signs
+     * with the device identity (transfer handshake/envelope signing, TERA ring
+     * attestation/write).
+     */
+    suspend fun ensureSigningAuth(
+        title: String = TRANSFER_AUTH_TITLE,
+        subtitle: String = TRANSFER_AUTH_SUBTITLE
+    ): Boolean {
+        if (!BiometricGate.isRequired()) return true
+        val authenticator = biometricAuthenticator ?: return false
+        return try {
+            authenticator(title, subtitle)
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     // ------------------------------------------------------- two-phone link
     private var p2p: WifiDirectManager? = null
@@ -103,7 +137,11 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 withContext(Dispatchers.IO) { container.resetIdentity() }
                 refreshAll()
-                notify("Device identity and ring reset")
+                if (PocIssuer.factoryMode) {
+                    notify("Device identity and ring reset")
+                } else {
+                    notify("New device identity created — import a factory-provisioned ring for the public key shown")
+                }
             } catch (e: Exception) {
                 notify(e.message ?: "Identity reset failed", true)
                 refreshAll()
@@ -128,18 +166,70 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _ui.update { it.copy(loading = true, fatalError = null) }
             try {
+                // Load/create the identity first so a missing ring (fresh
+                // verifier-only install or post-rotation) still surfaces the
+                // device public key on the recovery screen for factory
+                // provisioning.
+                val identity = withContext(Dispatchers.IO) { container.identityOnly() }
                 val loaded = withContext(Dispatchers.IO) {
-                    val device = container.device()
-                    Loaded(
-                        identity = device.identity,
-                        ring = device.ring,
-                        teraCounter = container.teraStore.ownCounter(device.ring),
-                        packages = container.vaultStore.listPackages(),
-                        logs = container.devLog.tail(240),
-                        devEnabled = container.devSettings.developerMode,
-                        coRdeEnabled = container.cordeStore.isEnabled(),
-                        coRdeDecoyId = container.cordeStore.decoyId()
-                    )
+                    try {
+                        val device = container.device()
+                        val revocation = loadRevocationStatus()
+                        Loaded(
+                            identity = device.identity,
+                            ring = device.ring,
+                            teraCounter = container.teraStore.ownCounter(device.ring),
+                            packages = container.vaultStore.listPackages(),
+                            logs = container.devLog.tail(240),
+                            devEnabled = container.devSettings.developerMode,
+                            coRdeEnabled = container.cordeStore.isEnabled(),
+                            coRdeDecoyId = container.cordeStore.decoyId(),
+                            ringError = null,
+                            revocation = revocation,
+                            ownRingRevoked = false
+                        )
+                    } catch (e: Exception) {
+                        val revocation = loadRevocationStatus()
+                        Loaded(
+                            identity = identity,
+                            ring = null,
+                            teraCounter = 0L,
+                            packages = emptyList(),
+                            logs = runCatching { container.devLog.tail(240) }.getOrDefault(emptyList()),
+                            devEnabled = runCatching { container.devSettings.developerMode }.getOrDefault(false),
+                            coRdeEnabled = runCatching { container.cordeStore.isEnabled() }.getOrDefault(false),
+                            coRdeDecoyId = runCatching { container.cordeStore.decoyId() }.getOrNull(),
+                            ringError = e.message ?: e::class.java.simpleName,
+                            revocation = revocation,
+                            ownRingRevoked = (e.message ?: "").contains("revoked", ignoreCase = true)
+                        )
+                    }
+                }
+                if (loaded.ringError != null || loaded.ring == null) {
+                    _ui.update { state ->
+                        state.copy(
+                            loading = false,
+                            fatalError = loaded.ringError ?: "No ring is provisioned for this device identity",
+                            identity = loaded.identity,
+                            ring = null,
+                            packages = emptyList(),
+                            logs = loaded.logs,
+                            devEnabled = loaded.devEnabled,
+                            coRdeEnabled = loaded.coRdeEnabled,
+                            coRdeDecoyId = loaded.coRdeDecoyId,
+                            vaultUnlocked = false,
+                            vaultDuress = false,
+                            vaultLocked = loaded.coRdeEnabled,
+                            open = null,
+                            revocationLoaded = loaded.revocation.loaded,
+                            revocationEpoch = loaded.revocation.epoch,
+                            revocationEntries = loaded.revocation.entries,
+                            revocationHash = loaded.revocation.hash,
+                            revocationError = loaded.revocation.error,
+                            ownRingRevoked = loaded.ownRingRevoked
+                        )
+                    }
+                    return@launch
                 }
                 val current = _ui.value
                 val unlocked = if (loaded.coRdeEnabled) current.vaultUnlocked else false
@@ -147,6 +237,7 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                 if (loaded.coRdeEnabled && !unlocked) {
                     scrubLockedState()
                 }
+                val packages = if (loaded.coRdeEnabled && !unlocked) emptyList() else loaded.packages
                 _ui.update { state ->
                     state.copy(
                         loading = false,
@@ -154,14 +245,20 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                         identity = loaded.identity,
                         ring = loaded.ring,
                         teraCounter = loaded.teraCounter,
-                        packages = loaded.packages,
+                        packages = packages,
                         logs = loaded.logs,
                         devEnabled = loaded.devEnabled,
                         coRdeEnabled = loaded.coRdeEnabled,
                         coRdeDecoyId = loaded.coRdeDecoyId,
                         vaultUnlocked = unlocked,
                         vaultDuress = duress,
-                        vaultLocked = loaded.coRdeEnabled && !unlocked
+                        vaultLocked = loaded.coRdeEnabled && !unlocked,
+                        revocationLoaded = loaded.revocation.loaded,
+                        revocationEpoch = loaded.revocation.epoch,
+                        revocationEntries = loaded.revocation.entries,
+                        revocationHash = loaded.revocation.hash,
+                        revocationError = loaded.revocation.error,
+                        ownRingRevoked = loaded.ownRingRevoked
                     )
                 }
             } catch (e: Exception) {
@@ -170,7 +267,8 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                         loading = false,
                         fatalError = e.message ?: e::class.java.simpleName,
                         identity = null,
-                        ring = null
+                        ring = null,
+                        packages = emptyList()
                     )
                 }
             }
@@ -179,20 +277,89 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
 
     private data class Loaded(
         val identity: DeviceIdentity,
-        val ring: Ring,
+        val ring: Ring?,
         val teraCounter: Long,
         val packages: List<PackageSummaryV2>,
         val logs: List<LogEntry>,
         val devEnabled: Boolean,
         val coRdeEnabled: Boolean,
-        val coRdeDecoyId: String?
+        val coRdeDecoyId: String?,
+        val ringError: String?,
+        val revocation: RevocationUi,
+        val ownRingRevoked: Boolean
     )
+
+    private data class RevocationUi(
+        val loaded: Boolean = false,
+        val epoch: Long? = null,
+        val entries: Int = 0,
+        val hash: String? = null,
+        val error: String? = null
+    )
+
+    private fun loadRevocationStatus(): RevocationUi = try {
+        val list = container.revocationStore.current()
+        RevocationUi(
+            loaded = list != null,
+            epoch = list?.epoch,
+            entries = list?.entries?.size ?: 0,
+            hash = list?.listHash(),
+            error = null
+        )
+    } catch (e: Exception) {
+        RevocationUi(error = e.message ?: "Revocation state unavailable")
+    }
+
+    /** Error string when [ring] is revoked or revocation state is corrupt; null if clear. */
+    private fun revocationErrorFor(ring: Ring, label: String): String? {
+        return try {
+            if (container.revocationStore.isRevoked(ring)) {
+                val epoch = runCatching { container.revocationStore.epoch() }.getOrNull()
+                "$label ring is revoked by the signed revocation list" +
+                    (if (epoch != null) " (epoch $epoch)" else "")
+            } else {
+                null
+            }
+        } catch (e: RevocationError) {
+            "Revocation list unavailable or corrupt — failing closed: ${e.message}"
+        } catch (e: Exception) {
+            "Revocation check failed — failing closed: ${e.message}"
+        }
+    }
+
+    fun importRevocationList(text: String) {
+        if (text.isBlank()) {
+            notify("Paste the signed revocation list JSON", true)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    val list = container.revocationStore.importList(text)
+                    container.devLog.add(
+                        "INFO",
+                        "device",
+                        "Revocation list imported: epoch ${list.epoch}, ${list.entries.size} entry(ies), issuer verified"
+                    )
+                    container.invalidateDeviceCache()
+                    list
+                }
+                refreshAll()
+                notify("Revocation list accepted (epoch ${imported.epoch}, ${imported.entries.size} entr${if (imported.entries.size == 1) "y" else "ies"})")
+            } catch (e: Exception) {
+                notify(e.message ?: "Revocation list rejected", true)
+            }
+        }
+    }
 
     private suspend fun reloadVaultAndLogs() {
         val (packages, logs) = withContext(Dispatchers.IO) {
             container.vaultStore.listPackages() to container.devLog.tail(240)
         }
-        _ui.update { it.copy(packages = packages, logs = logs) }
+        _ui.update { state ->
+            val hidePackages = state.coRdeEnabled && (state.vaultLocked || !state.vaultUnlocked)
+            state.copy(packages = if (hidePackages) emptyList() else packages, logs = logs)
+        }
     }
 
     private suspend fun reloadDeviceAndVault() {
@@ -206,7 +373,10 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                 logs = container.devLog.tail(240),
                 devEnabled = container.devSettings.developerMode,
                 coRdeEnabled = container.cordeStore.isEnabled(),
-                coRdeDecoyId = container.cordeStore.decoyId()
+                coRdeDecoyId = container.cordeStore.decoyId(),
+                ringError = null,
+                revocation = loadRevocationStatus(),
+                ownRingRevoked = false
             )
         }
         val current = _ui.value
@@ -215,6 +385,7 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
         if (loaded.coRdeEnabled && !unlocked) {
             scrubLockedState()
         }
+        val packages = if (loaded.coRdeEnabled && !unlocked) emptyList() else loaded.packages
         _ui.update { state ->
             state.copy(
                 fatalError = null,
@@ -222,14 +393,20 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                 identity = loaded.identity,
                 ring = loaded.ring,
                 teraCounter = loaded.teraCounter,
-                packages = loaded.packages,
+                packages = packages,
                 logs = loaded.logs,
                 devEnabled = loaded.devEnabled,
                 coRdeEnabled = loaded.coRdeEnabled,
                 coRdeDecoyId = loaded.coRdeDecoyId,
                 vaultUnlocked = unlocked,
                 vaultDuress = duress,
-                vaultLocked = loaded.coRdeEnabled && !unlocked
+                vaultLocked = loaded.coRdeEnabled && !unlocked,
+                revocationLoaded = loaded.revocation.loaded,
+                revocationEpoch = loaded.revocation.epoch,
+                revocationEntries = loaded.revocation.entries,
+                revocationHash = loaded.revocation.hash,
+                revocationError = loaded.revocation.error,
+                ownRingRevoked = loaded.ownRingRevoked
             )
         }
     }
@@ -503,7 +680,15 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearOpenResult() {
+        val packageId = _ui.value.open?.packageId
         _ui.update { it.copy(open = null) }
+        if (packageId != null) {
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { container.vaultStore.clearOpenedPackage(packageId) }
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- manage
@@ -559,8 +744,16 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { container.resetIdentity() }
-                reloadDeviceAndVault()
-                notify("Device identity rotated; a new ring was provisioned")
+                if (PocIssuer.factoryMode) {
+                    reloadDeviceAndVault()
+                    notify("Device identity rotated; a new ring was provisioned")
+                } else {
+                    // Verifier build: no ring is provisioned. refreshAll keeps
+                    // the new identity and shows the recovery/import screen
+                    // with the new device public key.
+                    refreshAll()
+                    notify("New device identity created — import a factory-provisioned ring for the public key shown")
+                }
             } catch (e: Exception) {
                 notify(e.message ?: "Identity rotation failed", true)
                 refreshAll()
@@ -585,7 +778,16 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onOwnTeraCounterUpdated(counter: Long) {
-        _ui.update { it.copy(teraCounter = counter) }
+        _ui.update { state ->
+            state.copy(
+                teraCounter = counter,
+                transfer = if (state.transfer.peerRing != null) {
+                    state.transfer.copy(ownAttestedSincePin = true)
+                } else {
+                    state.transfer
+                }
+            )
+        }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 container.devLog.add("INFO", "nfc", "Own TERA counter updated to $counter")
@@ -628,22 +830,45 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
     // ------------------------------------------------------------------ CoRDe
     fun enableCoRDe(realPin: String, duressPin: String, decoyId: String) {
         if (realPin.isEmpty() || duressPin.isEmpty()) {
-            notify("Enter both a real PIN and a duress PIN", true)
+            notify("Enter both PINs", true)
             return
         }
         if (realPin == duressPin) {
-            notify("Duress PIN must differ from the real PIN", true)
+            notify("The two PINs must differ", true)
+            return
+        }
+        try {
+            com.projectlethe.app.core.v2.CoRDe.validatePin(realPin, "PIN")
+            com.projectlethe.app.core.v2.CoRDe.validatePin(duressPin, "PIN")
+        } catch (e: Exception) {
+            notify(e.message ?: "Invalid PIN", true)
             return
         }
         if (decoyId.isBlank()) {
-            notify("Select a decoy package first", true)
+            notify("Select a reserved package first", true)
+            return
+        }
+        val identity = _ui.value.identity
+        if (identity == null) {
+            notify("Device identity is not loaded", true)
             return
         }
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    // Fail-closed pre-check: the reserved package must be fully
+                    // valid and immediately openable right now (signature, peer
+                    // binding, session, integrity, manifest, payload digest,
+                    // policy time-lock/expiry/views/recipient, live slot with a
+                    // remaining view) WITHOUT consuming a view. If it is not,
+                    // reject setup and leave existing vault-lock state untouched.
+                    container.vaultStore.validateDecoyPackage(
+                        packageId = decoyId,
+                        viewerId = identity.name,
+                        viewerPub = identity.publicKey
+                    )
                     val existing = container.vaultStore.listPackages().firstOrNull { it.meta.id == decoyId }
-                        ?: throw LetheException.StorageError("Decoy package not found")
+                        ?: throw LetheException.StorageError("Reserved package not found")
                     val wasDecoy = existing.meta.isDecoy
                     val previousDecoy = container.cordeStore.decoyId()
                     container.vaultStore.markDecoy(decoyId, true)
@@ -661,7 +886,6 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 scrubLockedState()
-                val packages = withContext(Dispatchers.IO) { container.vaultStore.listPackages() }
                 val logs = withContext(Dispatchers.IO) { container.devLog.tail(240) }
                 _ui.update {
                     it.copy(
@@ -671,13 +895,13 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                         vaultUnlocked = false,
                         vaultDuress = false,
                         open = null,
-                        packages = packages,
+                        packages = emptyList(),
                         logs = logs
                     )
                 }
-                notify("CoRDe enabled — vault locked; enter a PIN to unlock")
+                notify("Vault lock enabled — vault locked; enter a PIN to unlock")
             } catch (e: Exception) {
-                notify(e.message ?: "Could not enable CoRDe", true)
+                notify(e.message ?: "Could not enable vault lock", true)
             }
         }
     }
@@ -697,6 +921,7 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                     // wrong PIN must never disable protection (and must not
                     // reveal that a duress PIN exists).
                     if (pinClass != PinClass.REAL) {
+                        delay(500)
                         withContext(Dispatchers.IO) {
                             container.devLog.add("WARN", "vault", "Vault lock change rejected: incorrect PIN")
                         }
@@ -750,24 +975,51 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 PinClass.DURESS -> {
                     try {
-                        withContext(Dispatchers.IO) {
-                            container.vaultStore.destroyAllExceptDecoy(container.cordeStore.decoyId())
-                        }
+                        // Clear transient UI/cache state before destruction; no
+                        // cache clear may run after the reserved package is
+                        // auto-opened or its plaintext would be deleted.
                         scrubLockedState()
-                        withContext(Dispatchers.IO) { container.devLog.add("INFO", "vault", "Vault unlocked") }
-                        _ui.update { it.copy(vaultUnlocked = true, vaultDuress = true, vaultLocked = false, open = null) }
+                        val identity = _ui.value.identity
+                        val reservedId = container.cordeStore.decoyId()
+                        val result = withContext(Dispatchers.IO) {
+                            val opened = CoRDeVaultOps.destroyRealKeysAndOpenDecoy(
+                                vaultStore = container.vaultStore,
+                                decoyId = reservedId,
+                                viewerId = identity?.name,
+                                viewerPub = identity?.publicKey
+                            )
+                            container.devLog.add("INFO", "vault", "Vault unlocked")
+                            opened
+                        }
+                        val openUi = OpenUi(
+                            packageId = result.outcome?.meta?.id ?: reservedId ?: "",
+                            loading = false,
+                            outcome = result.outcome,
+                            error = if (result.outcome == null) {
+                                result.openFailure ?: "Package unavailable"
+                            } else null
+                        )
+                        _ui.update {
+                            it.copy(
+                                vaultUnlocked = true,
+                                vaultDuress = true,
+                                vaultLocked = false,
+                                open = if (openUi.packageId.isNotEmpty()) openUi else null
+                            )
+                        }
                         reloadVaultAndLogs()
                         notify("Vault unlocked")
                     } catch (e: Exception) {
                         scrubLockedState()
                         withContext(Dispatchers.IO) {
-                            container.devLog.add("ERROR", "vault", "Vault cleanup could not be completed")
+                            container.devLog.add("ERROR", "vault", "Vault maintenance could not be completed")
                         }
                         reloadVaultAndLogs()
-                        notify("Vault cleanup could not be completed; retry", true)
+                        notify("Vault maintenance could not be completed; retry", true)
                     }
                 }
                 PinClass.NONE -> {
+                    delay(500)
                     withContext(Dispatchers.IO) { container.devLog.add("WARN", "vault", "Vault unlock rejected") }
                     reloadVaultAndLogs()
                     notify("Incorrect PIN", true)
@@ -785,7 +1037,8 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                     vaultLocked = enabled,
                     vaultUnlocked = false,
                     vaultDuress = false,
-                    open = null
+                    open = null,
+                    packages = if (enabled) emptyList() else it.packages
                 )
             }
             withContext(Dispatchers.IO) {
@@ -812,14 +1065,79 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ============================================================ two-phone
+    /**
+     * Wipe and delete any staged received package (keys + ciphertext) without
+     * touching an already-accepted vault package.
+     */
+    private fun cleanupPendingReceiveOnly() {
+        pendingReceived?.let { received ->
+            runCatching { wipe(received.masterKey, received.manifestKey) }
+            received.ciphertextFile?.delete()
+            received.ciphertextFile?.parentFile?.deleteRecursively()
+        }
+        pendingReceived = null
+        pendingPackageId = null
+        receiveWorkDir?.deleteRecursively()
+        receiveWorkDir = null
+    }
+
+    /**
+     * Abandon a staged-but-not-accepted receive after a role/source/policy/mode
+     * change, wiping receiver keys and deleting staged ciphertext so the
+     * transfer cannot wedge with invisible pending state.
+     */
+    private fun abandonPendingReceive(reason: String) {
+        if (pendingReceived == null) return
+        cleanupPendingReceiveOnly()
+        _ui.update { state ->
+            val old = state.transfer
+            state.copy(
+                transfer = old.copy(
+                    stage = if (old.stage == TransferStage.AWAITING_ACCEPT) TransferStage.IDLE else old.stage,
+                    running = false,
+                    accepting = false,
+                    received = null,
+                    progress = "",
+                    message = if (old.stage == TransferStage.AWAITING_ACCEPT) reason else old.message,
+                    error = null
+                )
+            )
+        }
+    }
+
     fun setTransferRole(role: LinkRole) {
-        if (_ui.value.transfer.running) return
-        _ui.update { it.copy(transfer = it.transfer.copy(role = role, sentSummary = null, received = null)) }
+        val transfer = _ui.value.transfer
+        if (transfer.running || transfer.accepting) return
+        cleanupPendingReceiveOnly()
+        _ui.update { state ->
+            val old = state.transfer
+            state.copy(
+                transfer = TransferUi(
+                    mode = old.mode,
+                    role = role,
+                    peerRing = old.peerRing,
+                    peerTeraCounter = old.peerTeraCounter,
+                    peerAotbc = old.peerAotbc,
+                    extraRequired = old.extraRequired,
+                    extraAotbc = old.extraAotbc,
+                    extraTeraCounter = old.extraTeraCounter,
+                    ownAttestedSincePin = old.ownAttestedSincePin,
+                    hostAddress = old.hostAddress,
+                    port = old.port,
+                    extraPolicies = old.extraPolicies
+                )
+            )
+        }
     }
 
     fun setTransferMode(mode: LinkMode) {
-        if (_ui.value.transfer.running) return
-        _ui.update { it.copy(transfer = it.transfer.copy(mode = mode, p2pError = null)) }
+        val transfer = _ui.value.transfer
+        if (transfer.running || transfer.accepting) return
+        if (transfer.mode == mode) return
+        abandonPendingReceive("Pending received package discarded because the link mode changed.")
+        _ui.update {
+            it.copy(transfer = it.transfer.copy(mode = mode, p2pError = null))
+        }
     }
 
     fun setHostAddress(text: String) {
@@ -831,7 +1149,11 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTransferSource(source: PayloadSource) {
+        val previous = pendingSendSource
         pendingSendSource = source
+        if (previous != source) {
+            abandonPendingReceive("Pending received package discarded because the send source changed.")
+        }
     }
 
     fun setTransferPolicy(
@@ -840,10 +1162,21 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
         notBeforeDelaySeconds: Long?,
         note: String
     ) {
-        transferMaxViews = maxViews.coerceIn(1, 100)
-        transferExpirySeconds = expirySeconds?.let { it.coerceIn(1L, 86_400L * 30) }
-        transferNotBeforeDelaySeconds = notBeforeDelaySeconds?.let { it.coerceIn(1L, 86_400L) }
-        transferNote = note.trim().take(120)
+        val newMaxViews = maxViews.coerceIn(1, 100)
+        val newExpiry = expirySeconds?.let { it.coerceIn(1L, 86_400L * 30) }
+        val newNotBefore = notBeforeDelaySeconds?.let { it.coerceIn(1L, 86_400L) }
+        val newNote = note.trim().take(120)
+        val changed = newMaxViews != transferMaxViews ||
+            newExpiry != transferExpirySeconds ||
+            newNotBefore != transferNotBeforeDelaySeconds ||
+            newNote != transferNote
+        if (changed) {
+            abandonPendingReceive("Pending received package discarded because the policy settings changed.")
+        }
+        transferMaxViews = newMaxViews
+        transferExpirySeconds = newExpiry
+        transferNotBeforeDelaySeconds = newNotBefore
+        transferNote = newNote
         val now = System.currentTimeMillis() / 1000L
         _ui.update {
             it.copy(
@@ -896,9 +1229,15 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Pin the peer's physical ring from a v2 NFC read: verifies the issuer
-     * seal, rejects this phone's own ring, verifies the TERA record against
-     * the last-seen counter (rollback/clone rejection), records the seen
-     * counter, and stores the measured AOTBC inputs for the transfer.
+     * seal, rejects this phone's own ring, rejects revoked rings, applies the
+     * AOTBC hard admission gates (attestation false / out-of-range fail
+     * immediately), verifies the TERA record against the last-seen counter
+     * (rollback/clone rejection), records the pinned baseline counter, and
+     * stores the measured AOTBC input for the transfer.
+     *
+     * A valid hard-gate measurement scoring below 0.70 is NOT rejected here:
+     * it marks the transfer `extraRequired`, requiring a second NFC verification
+     * tap (fresh AOTBC >= 0.70) before the signed extra round can run.
      */
     fun pinPeerRingV2(ring: Ring, teraPayload: ByteArray, aotbc: AotbcInput) {
         try {
@@ -909,21 +1248,36 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
             if (own != null && ring.devicePub.contentEquals(own.publicKey)) {
                 throw LetheException.RingError("that is this phone's ring — read the OTHER phone's ring")
             }
-            val lastSeen = container.teraStore.lastSeenCounter(ring)
-            val record = TeraV2.checkPeerPin(teraPayload, ring, lastSeen)
-            container.teraStore.recordSeen(ring, record.counter)
+            revocationErrorFor(ring, "Peer")?.let { throw LetheException.RingError(it) }
+            // Hard admission gates fail immediately (no extra round possible).
+            aotbc.requireAdmissionGates()
             val score = try {
                 aotbc.score()
             } catch (e: Exception) {
                 throw LetheException.TapError(e.message ?: "invalid AOTBC measurement")
             }
+            val lastSeen = container.teraStore.lastSeenCounter(ring)
+            val record = TeraV2.checkPeerPin(teraPayload, ring, lastSeen)
+            // Pin read baseline is persisted immediately; the session requires
+            // the peer's signed tap counter to be strictly greater than this.
+            container.teraStore.recordSeen(ring, record.counter)
+            val weak = score < V2.AOTBC_MIN
             _ui.update {
                 it.copy(
                     transfer = it.transfer.copy(
                         peerRing = ring,
                         peerTeraCounter = record.counter,
                         peerAotbc = aotbc,
-                        message = "Peer ring pinned: owner ${ring.ownerId.toHex().take(16)}… · TERA counter ${record.counter} · AOTBC ${"%.3f".format(score)}",
+                        extraRequired = weak,
+                        extraAotbc = null,
+                        extraTeraCounter = null,
+                        ownAttestedSincePin = false,
+                        message = if (weak) {
+                            "Peer ring pinned: owner ${ring.ownerId.toHex().take(16)}… · TERA counter ${record.counter} · " +
+                                "AOTBC ${"%.3f".format(score)} is below ${V2.AOTBC_MIN} — second verification tap (NFC) required"
+                        } else {
+                            "Peer ring pinned: owner ${ring.ownerId.toHex().take(16)}… · TERA counter ${record.counter} · AOTBC ${"%.3f".format(score)}"
+                        },
                         error = null
                     )
                 )
@@ -934,13 +1288,76 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                         "INFO", "nfc",
                         "Peer ring pinned: issuer seal valid, TERA counter ${record.counter} (previous last-seen ${lastSeen ?: "none"}), " +
                             "AOTBC ${"%.3f".format(score)} (tap_ms ${"%.1f".format(aotbc.tapMs)}, motion_var ${"%.4f".format(aotbc.motionVar)}, " +
-                            "retries ${aotbc.retries}, attestation ${aotbc.attestation})"
+                            "retries ${aotbc.retries}, attestation ${aotbc.attestation})" +
+                            if (weak) "; valid gates but score below 0.70 — extra verification tap required" else ""
                     )
                 }
                 reloadVaultAndLogs()
             }
         } catch (e: Exception) {
             notify(e.message ?: "Could not pin peer ring", true)
+        }
+    }
+
+    /**
+     * Second verification tap (D-AOTBC): a fresh NFC read of the SAME pinned
+     * peer ring producing a fresh measured AOTBC input. Hard gates and the
+     * >= 0.70 extra-round threshold are enforced here; failures keep the
+     * transfer blocked (`extraRequired` with no `extraAotbc`). The pinned TERA
+     * baseline is NOT advanced by this read: the extra tap only proves a fresh
+     * measurement, and the peer's signed session tap must still be > baseline.
+     */
+    fun recordExtraAotbc(ring: Ring, teraPayload: ByteArray, aotbc: AotbcInput) {
+        try {
+            val transfer = _ui.value.transfer
+            val pinned = transfer.peerRing
+                ?: throw LetheException.RingError("Pin the other phone's ring first")
+            if (!transfer.extraRequired) {
+                throw LetheException.TapError("Extra verification tap is not required for this pinned ring")
+            }
+            if (!ring.pack().contentEquals(pinned.pack())) {
+                throw LetheException.RingError("Second verification tap ring does not match the pinned peer ring")
+            }
+            if (!ring.verify(PocIssuer.publicKey)) {
+                throw LetheException.RingError("ring issuer seal invalid — not a LETHE ring for the pinned issuer")
+            }
+            revocationErrorFor(ring, "Peer")?.let { throw LetheException.RingError(it) }
+            aotbc.requireAdmissionGates()
+            val score = try {
+                aotbc.score()
+            } catch (e: Exception) {
+                throw LetheException.TapError(e.message ?: "invalid AOTBC measurement")
+            }
+            if (score < V2.AOTBC_MIN) {
+                throw LetheException.TapError(
+                    "Extra verification AOTBC score ${"%.3f".format(score)} is below ${V2.AOTBC_MIN} — hold steady and tap the peer ring again"
+                )
+            }
+            val lastSeen = container.teraStore.lastSeenCounter(ring)
+            val record = TeraV2.checkPeerPin(teraPayload, ring, lastSeen)
+            _ui.update {
+                it.copy(
+                    transfer = it.transfer.copy(
+                        extraAotbc = aotbc,
+                        extraTeraCounter = record.counter,
+                        message = "Second verification tap recorded: TERA counter ${record.counter} · extra AOTBC ${"%.3f".format(score)}",
+                        error = null
+                    )
+                )
+            }
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    container.devLog.add(
+                        "INFO", "nfc",
+                        "Second verification tap recorded for pinned peer: TERA counter ${record.counter}, " +
+                            "extra AOTBC ${"%.3f".format(score)} (tap_ms ${"%.1f".format(aotbc.tapMs)}, motion_var ${"%.4f".format(aotbc.motionVar)}, " +
+                            "retries ${aotbc.retries}, attestation ${aotbc.attestation})"
+                    )
+                }
+                reloadVaultAndLogs()
+            }
+        } catch (e: Exception) {
+            notify(e.message ?: "Extra verification tap failed", true)
         }
     }
 
@@ -957,7 +1374,8 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun requirePinnedPeer(): Ring? {
-        val transfer = _ui.value.transfer
+        val state = _ui.value
+        val transfer = state.transfer
         val ring = transfer.peerRing
         if (ring == null) {
             notify("Read the other phone's ring over NFC first", true)
@@ -972,6 +1390,12 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
             notify("No measured AOTBC for the pinned ring — re-read the other phone's ring over NFC", true)
             return null
         }
+        try {
+            aotbc.requireAdmissionGates()
+        } catch (e: Exception) {
+            notify("Pinned AOTBC measurement failed admission gates: ${e.message}", true)
+            return null
+        }
         val score = try {
             aotbc.score()
         } catch (e: Exception) {
@@ -979,12 +1403,54 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
             return null
         }
         if (score < V2.AOTBC_MIN) {
-            notify(
-                "Pinned AOTBC score ${"%.3f".format(score)} is below the ${V2.AOTBC_MIN} gate — " +
-                    "re-read the ring with a steady tap",
-                true
-            )
+            if (!transfer.extraRequired) {
+                notify(
+                    "Pinned AOTBC score ${"%.3f".format(score)} is below the ${V2.AOTBC_MIN} gate — " +
+                        "re-read the ring with a steady tap",
+                    true
+                )
+                return null
+            }
+            val extra = transfer.extraAotbc
+            if (extra == null) {
+                notify(
+                    "Extra verification tap required: first AOTBC score ${"%.3f".format(score)} is below " +
+                        "${V2.AOTBC_MIN} — take the second verification tap (NFC) before starting",
+                    true
+                )
+                return null
+            }
+            try {
+                extra.requireAdmissionGates()
+            } catch (e: Exception) {
+                notify("Extra verification measurement failed admission gates: ${e.message}", true)
+                return null
+            }
+            val extraScore = try {
+                extra.score()
+            } catch (e: Exception) {
+                notify("Extra verification measurement is invalid: ${e.message}", true)
+                return null
+            }
+            if (extraScore < V2.AOTBC_MIN) {
+                notify(
+                    "Extra verification AOTBC score ${"%.3f".format(extraScore)} is below the ${V2.AOTBC_MIN} gate — " +
+                        "take the second verification tap (NFC) again",
+                    true
+                )
+                return null
+            }
+        }
+        revocationErrorFor(ring, "Peer")?.let {
+            notify(it, true)
             return null
+        }
+        val ownRing = state.ring
+        if (ownRing != null) {
+            revocationErrorFor(ownRing, "This device")?.let {
+                notify(it, true)
+                return null
+            }
         }
         return ring
     }
@@ -1003,6 +1469,10 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                     peerRing = old.peerRing,
                     peerTeraCounter = old.peerTeraCounter,
                     peerAotbc = old.peerAotbc,
+                    extraRequired = old.extraRequired,
+                    extraAotbc = old.extraAotbc,
+                    extraTeraCounter = old.extraTeraCounter,
+                    ownAttestedSincePin = old.ownAttestedSincePin,
                     hostAddress = old.hostAddress,
                     port = old.port,
                     extraPolicies = old.extraPolicies
@@ -1015,29 +1485,36 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
         if (isTransferBusy() || requirePinnedPeer() == null) return
         val role = _ui.value.transfer.role
         val port = _ui.value.transfer.port.toIntOrNull()?.takeIf { it in 1024..65535 } ?: PeerLink.DEFAULT_PORT
-        cleanupTransferResources()
-        resetLinkUi(role, LinkMode.MANUAL_IP, TransferStage.WAITING, "Listening on port $port — waiting for the other phone…")
-        transferJob = viewModelScope.launch {
-            try {
-                val ips = withContext(Dispatchers.IO) { PeerLink.localAddresses(app) }
-                val all = (listOfNotNull(ips.wifiIp) + ips.others).distinct()
-                _ui.update {
-                    it.copy(
-                        transfer = it.transfer.copy(
-                            localIps = all,
-                            message = "Listening on port $port. Other phone: enter this phone's Wi-Fi IP and port $port."
+        viewModelScope.launch {
+            if (!ensureSigningAuth(TRANSFER_AUTH_TITLE, TRANSFER_AUTH_SUBTITLE)) {
+                notify("Authentication required to sign LETHE transfer", true)
+                return@launch
+            }
+            if (isTransferBusy() || requirePinnedPeer() == null) return@launch
+            cleanupTransferResources()
+            resetLinkUi(role, LinkMode.MANUAL_IP, TransferStage.WAITING, "Listening on port $port — waiting for the other phone…")
+            transferJob = viewModelScope.launch {
+                try {
+                    val ips = withContext(Dispatchers.IO) { PeerLink.localAddresses(app) }
+                    val all = (listOfNotNull(ips.wifiIp) + ips.others).distinct()
+                    _ui.update {
+                        it.copy(
+                            transfer = it.transfer.copy(
+                                localIps = all,
+                                message = "Listening on port $port. Other phone: enter this phone's Wi-Fi IP and port $port."
+                            )
                         )
-                    )
+                    }
+                    val server = withContext(Dispatchers.IO) { PeerLink.openServer(port) }
+                    serverSocket = server
+                    val channel = withContext(Dispatchers.IO) { PeerLink.accept(server) }
+                    activeChannel = channel
+                    runTransferSession(channel)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failTransfer(e)
                 }
-                val server = withContext(Dispatchers.IO) { PeerLink.openServer(port) }
-                serverSocket = server
-                val channel = withContext(Dispatchers.IO) { PeerLink.accept(server) }
-                activeChannel = channel
-                runTransferSession(channel)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failTransfer(e)
             }
         }
     }
@@ -1051,17 +1528,24 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
             notify("Enter the host phone's Wi-Fi IP address", true)
             return
         }
-        cleanupTransferResources()
-        resetLinkUi(role, LinkMode.MANUAL_IP, TransferStage.CONNECTING, "Connecting to $host:$port…")
-        transferJob = viewModelScope.launch {
-            try {
-                val channel = withContext(Dispatchers.IO) { PeerLink.connect(host, port) }
-                activeChannel = channel
-                runTransferSession(channel)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failTransfer(e)
+        viewModelScope.launch {
+            if (!ensureSigningAuth(TRANSFER_AUTH_TITLE, TRANSFER_AUTH_SUBTITLE)) {
+                notify("Authentication required to sign LETHE transfer", true)
+                return@launch
+            }
+            if (isTransferBusy() || requirePinnedPeer() == null) return@launch
+            cleanupTransferResources()
+            resetLinkUi(role, LinkMode.MANUAL_IP, TransferStage.CONNECTING, "Connecting to $host:$port…")
+            transferJob = viewModelScope.launch {
+                try {
+                    val channel = withContext(Dispatchers.IO) { PeerLink.connect(host, port) }
+                    activeChannel = channel
+                    runTransferSession(channel)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failTransfer(e)
+                }
             }
         }
     }
@@ -1137,6 +1621,10 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
     private fun startP2pSocket(isOwner: Boolean, ownerAddress: String?) {
         val port = PeerLink.DEFAULT_PORT
         transferJob = viewModelScope.launch {
+            if (!ensureSigningAuth(TRANSFER_AUTH_TITLE, TRANSFER_AUTH_SUBTITLE)) {
+                failTransferMessage("Authentication required to sign LETHE transfer")
+                return@launch
+            }
             try {
                 _ui.update {
                     it.copy(
@@ -1213,15 +1701,66 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
         manager.connect(deviceAddress)
     }
 
+    private fun closeSessionChannel(channel: FrameChannel) {
+        PeerLink.closeQuietly(channel)
+        activeChannel = null
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+        }
+        serverSocket = null
+    }
+
     private suspend fun runTransferSession(channel: FrameChannel) {
+        // D-BIO: callers (startManualHost / joinManual / startP2pSocket) await
+        // ensureSigningAuth before launching the session, so release builds
+        // have already authenticated before any Tap1/Tap2/TERA/envelope signing.
         val transfer = _ui.value.transfer
-        val deviceState = withContext(Dispatchers.IO) { container.device() }
+        val peerRing = transfer.peerRing
+        if (peerRing == null) {
+            closeSessionChannel(channel)
+            failTransferMessage("peer ring is not pinned")
+            return
+        }
+        revocationErrorFor(peerRing, "Peer")?.let {
+            closeSessionChannel(channel)
+            failTransferMessage(it)
+            return
+        }
+        val deviceState = try {
+            withContext(Dispatchers.IO) { container.device() }
+        } catch (e: Exception) {
+            closeSessionChannel(channel)
+            failTransferMessage(e.message ?: "Device identity unavailable")
+            return
+        }
+        revocationErrorFor(deviceState.ring, "This device")?.let {
+            closeSessionChannel(channel)
+            failTransferMessage(it)
+            return
+        }
+        val ownRing = deviceState.ring
+        val ownCounter = container.teraStore.ownCounter(ownRing)
+        val ownRecord = try {
+            TeraV2.createRecord(ownRing, deviceState.identity, ownCounter)
+        } catch (e: Exception) {
+            closeSessionChannel(channel)
+            failTransferMessage("TERA fail-closed: ${e.message ?: "could not sign own ring proof"}")
+            return
+        }
         val identity = SessionIdentityV2(
             name = deviceState.identity.name,
             signer = deviceState.identity,
-            ring = deviceState.ring,
-            issuerPub = PocIssuer.publicKey
+            ring = ownRing,
+            issuerPub = PocIssuer.publicKey,
+            teraCounter = ownCounter,
+            teraRecord = ownRecord
         )
+        // Peer TERA baseline: pinned read counter persisted by pinPeerRingV2;
+        // last-seen is re-read from TeraStore and committed only after a peer
+        // tap passes every audit gate (callback -> recordSeen).
+        val peerLastSeen = container.teraStore.lastSeenCounter(peerRing)
+        val peerPinned = transfer.peerTeraCounter
         val session = RealSessionV2(
             identity = identity,
             log = { level, message ->
@@ -1238,7 +1777,12 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                 }
             },
             replaySnapshot = container.replayStore.load(),
-            onReplayMemory = { nonces -> runCatching { container.replayStore.save(nonces) } }
+            onReplayMemory = { nonces -> runCatching { container.replayStore.save(nonces) } },
+            peerLastSeenTeraCounter = peerLastSeen,
+            peerPinnedTeraCounter = peerPinned,
+            onPeerTeraCounter = { counter ->
+                runCatching { container.teraStore.recordSeen(peerRing, counter) }
+            }
         )
         try {
             when (transfer.role) {
@@ -1277,7 +1821,8 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                                     policies = extraPolicies,
                                     expectedPeerRing = peerRing,
                                     expectedPeerName = null,
-                                    aotbc = aotbc
+                                    aotbc = aotbc,
+                                    extraAotbc = if (transfer.extraRequired) transfer.extraAotbc else null
                                 )
                             )
                         }
@@ -1287,9 +1832,12 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                                     stage = TransferStage.DONE,
                                     running = false,
                                     peerName = received.peerName,
+                                    peerTeraCounter = received.peerTeraCounter ?: it.transfer.peerTeraCounter,
                                     progress = "",
                                     notBefore = received.selectedPolicy.notBefore,
-                                    message = "v2 flight delivered to signed peer ${received.peerName}; the receiver's v2 receipt-key MAC confirmed the flight. Vault acceptance is a separate receiver step and is not confirmed back to this phone. This phone sent ciphertext only and kept no plaintext or session key.",
+                                    message = "v2 flight delivered to signed peer ${received.peerName}; the receiver's v2 receipt-key MAC confirmed the flight." +
+                                        (if (received.extraUsed) " Signed AOTBC extra verification round verified." else "") +
+                                        " Vault acceptance is a separate receiver step and is not confirmed back to this phone. This phone sent ciphertext only and kept no plaintext or session key.",
                                     sentSummary = SentSummary(
                                         displayName = received.displayName,
                                         ciphertextBytes = received.ciphertextSize,
@@ -1305,7 +1853,8 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                                         notBefore = received.selectedPolicy.notBefore,
                                         expiresAt = received.selectedPolicy.expiresAt,
                                         policiesCount = 1 + received.envelope.policies.size,
-                                        transferMs = received.flightElapsedMs
+                                        transferMs = received.flightElapsedMs,
+                                        extraUsed = received.extraUsed
                                     )
                                 )
                             )
@@ -1329,7 +1878,8 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                             expectedPeerRing = peerRing,
                             expectedPeerName = null,
                             receiverAotbc = aotbc,
-                            workDir = workDir
+                            workDir = workDir,
+                            receiverExtraAotbc = if (transfer.extraRequired) transfer.extraAotbc else null
                         )
                     }
                     val packageId = "rx-" + UUID.randomUUID().toString().take(18)
@@ -1343,8 +1893,11 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                                 stage = TransferStage.AWAITING_ACCEPT,
                                 running = false,
                                 peerName = received.peerName,
+                                peerTeraCounter = received.peerTeraCounter ?: it.transfer.peerTeraCounter,
                                 progress = "",
-                                message = "Received v2 package from signed peer ${received.peerName}. Pre-accept verified: envelope signature, sender pin, manifest MAC, ciphertext digest and every GCM tag. Accept it into this phone's vault to enforce the policy locally.",
+                                message = "Received v2 package from signed peer ${received.peerName}. Pre-accept verified: envelope signature, sender pin, manifest MAC, ciphertext digest and every GCM tag." +
+                                    (if (received.extraUsed) " Signed AOTBC extra verification round verified." else "") +
+                                    " Accept it into this phone's vault to enforce the policy locally.",
                                 received = ReceivedUi(
                                     packageId = packageId,
                                     displayName = received.displayName,
@@ -1366,7 +1919,8 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                                     note = policy.note,
                                     policiesCount = 1 + envelope.policies.size,
                                     transferMs = received.flightElapsedMs,
-                                    accepted = false
+                                    accepted = false,
+                                    extraUsed = received.extraUsed
                                 )
                             )
                         )
@@ -1383,7 +1937,12 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
             pendingPackageId = null
             receiveWorkDir?.deleteRecursively()
             receiveWorkDir = null
-            failTransfer(e)
+            val message = e.message ?: e::class.java.simpleName
+            if (transfer.extraRequired && message.contains("extra", ignoreCase = true)) {
+                failTransferMessage("Extra verification failed: $message")
+            } else {
+                failTransfer(e)
+            }
         } finally {
             PeerLink.closeQuietly(channel)
             activeChannel = null
@@ -1469,6 +2028,10 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                     peerRing = old.peerRing,
                     peerTeraCounter = old.peerTeraCounter,
                     peerAotbc = old.peerAotbc,
+                    extraRequired = old.extraRequired,
+                    extraAotbc = old.extraAotbc,
+                    extraTeraCounter = old.extraTeraCounter,
+                    ownAttestedSincePin = old.ownAttestedSincePin,
                     hostAddress = old.hostAddress,
                     port = old.port,
                     extraPolicies = old.extraPolicies,
@@ -1494,6 +2057,10 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
                     peerRing = old.peerRing,
                     peerTeraCounter = old.peerTeraCounter,
                     peerAotbc = old.peerAotbc,
+                    extraRequired = old.extraRequired,
+                    extraAotbc = old.extraAotbc,
+                    extraTeraCounter = old.extraTeraCounter,
+                    ownAttestedSincePin = old.ownAttestedSincePin,
                     hostAddress = old.hostAddress,
                     port = old.port,
                     extraPolicies = old.extraPolicies,
@@ -1601,6 +2168,8 @@ class LetheViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         const val SAMPLE_NAME = "lethe-brief.txt"
+        private const val TRANSFER_AUTH_TITLE = "Authenticate to sign LETHE transfer"
+        private const val TRANSFER_AUTH_SUBTITLE = "Confirm you are the device owner"
         private const val MAX_INPUT_BYTES = 100L * 1024 * 1024
         val SAMPLE_BRIEF = """
             LETHE v2 FIELD DEMO PAYLOAD — SAMPLE ONLY

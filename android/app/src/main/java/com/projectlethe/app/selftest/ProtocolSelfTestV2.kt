@@ -162,7 +162,7 @@ object ProtocolSelfTestV2 {
             assertTrue(!tap.verify(), "stolen ring bytes alone must not verify")
             val field = InMemoryTapFieldV2()
             field.put(tap)
-            val message = failClosed { selfV2Device("bob").receiveTap(field) }
+            val message = failClosed { selfV2Device("bob").receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "tap signature invalid", "cloned ring")
             "Clone carries a genuine issuer seal but cannot produce a signature under the ring-bound device key"
         }
@@ -210,8 +210,8 @@ object ProtocolSelfTestV2 {
             val stale = selfV2Device("a", clock = { V2_SELF_NOW - 86_400L })
             val bob = selfV2Device("b")
             val field = InMemoryTapFieldV2()
-            stale.bootstrapTap(field, "b", sessionId = selfV2Session())
-            val message = failClosed { bob.receiveTap(field) }
+            stale.bootstrapTap(field, "b", sessionId = selfV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val message = failClosed { bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "stale", "stale tap")
             "Tap 24 h old is outside the ±60 s freshness window: $message"
         }
@@ -220,8 +220,8 @@ object ProtocolSelfTestV2 {
             val future = selfV2Device("a", clock = { V2_SELF_NOW + 86_400L })
             val bob = selfV2Device("b")
             val field = InMemoryTapFieldV2()
-            future.bootstrapTap(field, "b", sessionId = selfV2Session())
-            val message = failClosed { bob.receiveTap(field) }
+            future.bootstrapTap(field, "b", sessionId = selfV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val message = failClosed { bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "stale", "future tap")
             "Tap 24 h in the future is outside the ±60 s freshness window: $message"
         }
@@ -230,11 +230,11 @@ object ProtocolSelfTestV2 {
             val alice = selfV2Device("a")
             val bob = selfV2Device("b")
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "b", sessionId = selfV2Session())
-            bob.receiveTap(field)
+            val boot = alice.bootstrapTap(field, "b", sessionId = selfV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
+            bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val replayField = InMemoryTapFieldV2()
             replayField.put(boot.message)
-            val message = failClosed { bob.receiveTap(replayField) }
+            val message = failClosed { bob.receiveTap(replayField, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "replay", "replayed tap")
             "Nonce is remembered in the 128-entry FIFO replay memory: $message"
         }
@@ -245,8 +245,8 @@ object ProtocolSelfTestV2 {
             val session = selfV2Session()
             val sessionHex = session.toHex()
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "b", sessionId = session)
-            val received = bob.receiveTap(field)
+            val boot = alice.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val received = bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val tap2 = received.reply
             assertTrue(tap2.tag == "tap2" && tap2.response != null, "tap2 must carry a response")
             assertTrue(tap2.verify(), "tap2 device signature must verify")
@@ -277,8 +277,8 @@ object ProtocolSelfTestV2 {
             repeat(5) { i ->
                 val session = selfV2Session(1 + i * 7)
                 val field = InMemoryTapFieldV2()
-                val boot = alice.bootstrapTap(field, "b", sessionId = session)
-                val received = bob.receiveTap(field)
+                val boot = alice.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+                val received = bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
                 val complete = alice.completeHandshake(field, boot.ephemeral, boot.message)
                 assertTrue(complete.masterKey.contentEquals(received.masterKey), "master key mismatch at $i")
                 assertTrue(complete.manifestKey.contentEquals(received.manifestKey), "manifest key mismatch at $i")

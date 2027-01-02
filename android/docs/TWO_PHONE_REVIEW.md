@@ -1,5 +1,8 @@
 # Two-Phone LETHE Flow — Independent Review
 
+
+> **Provenance note (2027-01-01):** this historical review was an internal AI-assisted review by a delegated subagent using the same provider/model family as the implementation (`tokenharbor/deepseek-v4.1-flash-1214`), not an independent human/third-party audit. Earlier "independent" wording was corrected. See `AGENT_LOG.md` and `AUDIT_SUMMARY_V2.md`.
+
 **Verdict: changes required; no Critical authentication bypass found.** The core chain is sound: each side pins the other's full ring, Tap1/Tap2 signatures and the challenge response are checked, the envelope sender key is pinned, the manifest is checked before decrypt, and `viewPackage` checks recipient/expiry/views and every GCM tag. However, two High findings contradict the untrusted-transport and one-view/erasure claims, and the Medium findings below affect delivery claims, replay/acceptance, and failure cleanup. The existing tests pass but do not cover these paths.
 
 **Review basis.** Static review of the listed files; app code was not modified. Existing reports show 3/3 `RealSessionTest`, 4/4 `CoreProtocolTest`, and 16/16 connected instrumentation tests. The instrumentation test is a single-emulator `127.0.0.1` loopback (`TwoPhoneLoopbackTest.kt:57-71`), not a two-device test.

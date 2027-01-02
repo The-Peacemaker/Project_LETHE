@@ -80,7 +80,7 @@ fun DevScreen(ui: LetheUiState, viewModel: LetheViewModel) {
         item(key = "invariants-v2") {
             SuiteCard(
                 title = "v2 invariants (22)",
-                subtitle = "PROTOCOL_V2.md core: TERA, CoRDe, PCCP v2, FSKE/AAD, manifest MAC, measured AOTBC, policy time-lock/multi-policy",
+                subtitle = "PROTOCOL_V2.md core: TERA, vault lock, PCCP v2, FSKE/AAD, manifest MAC, AOTBC telemetry, policy time-lock/multi-policy",
                 result = ui.selfTestV2,
                 running = ui.runningSuite == "selftest_v2",
                 anyRunning = ui.runningSuite != null,
@@ -100,7 +100,7 @@ fun DevScreen(ui: LetheUiState, viewModel: LetheViewModel) {
         item(key = "vectors-v2") {
             SuiteCard(
                 title = "v2 Python vectors (14)",
-                subtitle = "Ed25519 · ring · TERA · CoRDe · Tap v2 transcript · X25519 · HKDF · FSKE/GCM v2 frames · PCCP v2 · manifest MAC · AOTBC · JSON",
+                subtitle = "Ed25519 · ring · TERA · vault lock · Tap v2 transcript · X25519 · HKDF · FSKE/GCM v2 frames · PCCP v2 · manifest MAC · AOTBC · JSON",
                 result = ui.vectorSuiteV2,
                 running = ui.runningSuite == "vectors_v2",
                 anyRunning = ui.runningSuite != null,
@@ -154,10 +154,10 @@ fun DevScreen(ui: LetheUiState, viewModel: LetheViewModel) {
 
         item(key = "notes") {
             LetheCard {
-                SectionLabel("Measured AOTBC · TERA · policy notes")
+                SectionLabel("AOTBC telemetry · TERA · policy notes")
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "AOTBC admission gate (measured, fail-closed below 0.70):",
+                    "AOTBC sender-reported admission heuristic (hard range gates + score >= 0.70, fail-closed):",
                     style = MaterialTheme.typography.labelLarge,
                     color = LetheText
                 )
@@ -168,26 +168,27 @@ fun DevScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                         "s_mot = 1 / (1 + 4*motion_var)      # population variance of |accel|\n" +
                         "s_ret = max(0, 1 - 0.15*retries)    # failed/retried taps on this screen\n" +
                         "s_att = 1.0 if attestation else 0.0 # issuer + TERA verified\n" +
-                        "gate: score >= 0.70; score is NEVER an HKDF input",
+                        "hard gates: attestation==true, 50 <= tap_ms <= 5000, motion_var <= 0.5, retries <= 3\n" +
+                        "gate: score >= 0.70; score is NEVER an HKDF input; heuristic only, not a relay/distance proof",
                     textColor = LetheBlue
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Measured on the NFC peer-ring read: tap duration runs from the tag callback start to read completion, motion_var comes from the Android accelerometer collector, retries count failed taps while the reader screen is open, and attestation is true only when the issuer seal and TERA signature verified. There is no caller-supplied trust score and no clock-skew knob: the product flow uses real clocks and the ±60 s freshness window. v2 requires meta.aotbc on every peer tap: missing or weak AOTBC fails closed, and trust_score must be in [0,1] and match the recomputed score.",
+                    "Collected on the NFC peer-ring read: tap duration runs from the tag callback start to read completion, motion_var comes from the Android accelerometer collector, retries count failed taps while the reader screen is open, and attestation is true only when the issuer seal and TERA signature verified. These values are signed by the sender and are self-reported; the receiver recomputes the formula and enforces the hard range gates, but AOTBC is not independently measured by the receiver and not a relay/distance bound. There is no caller-supplied trust score and no clock-skew knob: the product flow uses real clocks and the ±60 s freshness window. v2 requires meta.aotbc on every peer tap: missing, out-of-range or weak AOTBC fails closed, and trust_score must be in [0,1] and match the recomputed score.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted,
                     lineHeight = 18.sp
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "TERA (Tamper-Evident Ring Attestation): second NDEF MIME record (105 B) = version 0x02 ‖ owner_id(16) ‖ SHA256(ring)[:16] ‖ counter(8 BE) ‖ Ed25519_device_sig(64). Owner self-attest requires counter == local counter (mismatch = clone/rollback tamper, fail closed), increments, rewrites and verifies read-back. Peer pin requires counter >= last seen for that ring. Honest limit: detects stale/replayed tag copies, not a simultaneous clone made before the next attestation; does not replace the device private key.",
+                    "TERA (Tamper-Evident Ring Attestation): second NDEF MIME record (105 B) = version 0x02 ‖ owner_id(16) ‖ SHA256(ring)[:16] ‖ counter(8 BE) ‖ Ed25519_device_sig(64). Owner self-attest increments when counter == local counter (rewrite + read-back verified); counter == local+1 with a valid signature repairs an interrupted prior attestation by advancing the local counter; any other mismatch = clone/rollback tamper, fail closed. Peer pin requires counter >= last seen for that ring. Honest limit: detects stale/replayed tag copies, not a simultaneous clone made before the next attestation; does not replace the device private key.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted,
                     lineHeight = 18.sp
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "PCCP v2 policy: signature → policy_digest binding → session binding → recipient selection (recipient_pub hex or *) → max_views → time-lock not_before → expiry → destruction = cryptographic_erasure. Policy digest is bound into every frame AAD. CoRDe: PBKDF2 real/duress PIN verifiers + a single pre-designated decoy; duress destroys every real KeySlot and preserves only the single designated decoy. Mandatory measured AOTBC: v2 requires meta.aotbc; missing/weak fails closed; trust_score must be in [0,1] and match the recomputed score.",
+                    "PCCP v2 policy: signature → policy_digest binding → session binding → recipient selection (recipient_pub hex or *) → max_views → time-lock not_before → expiry → destruction = cryptographic_erasure. Policy digest is bound into every frame AAD. Vault lock: PBKDF2 PIN verifiers + a single reserved package; the secondary PIN clears every other KeySlot and preserves only the reserved package. Mandatory AOTBC telemetry: v2 requires meta.aotbc with hard range gates (attestation true, tap_ms 50-5000, motion_var <= 0.5, retries <= 3) plus score >= 0.70; missing/weak fails closed; trust_score must be in [0,1] and match the recomputed score.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted,
                     lineHeight = 18.sp

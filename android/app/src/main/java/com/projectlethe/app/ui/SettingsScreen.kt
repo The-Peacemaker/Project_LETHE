@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.projectlethe.app.BuildConfig
+import com.projectlethe.app.data.PocIssuer
 import com.projectlethe.app.ui.theme.LetheAmber
 import com.projectlethe.app.ui.theme.LetheBlue
 import com.projectlethe.app.ui.theme.LetheMuted
@@ -54,7 +55,9 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
     // CoRDe setup form. PIN material is kept only in composition state
     // (remember, not rememberSaveable) so it never enters saved instance state.
     var realPin by remember { mutableStateOf("") }
+    var realPinConfirm by remember { mutableStateOf("") }
     var duressPin by remember { mutableStateOf("") }
+    var duressPinConfirm by remember { mutableStateOf("") }
     val visiblePackages = ui.visiblePackages
     val visibleIds = visiblePackages.joinToString(",") { it.meta.id }
     var selectedDecoy by remember(ui.coRdeEnabled, visibleIds) {
@@ -71,6 +74,8 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
     }
     var confirmDisable by rememberSaveable { mutableStateOf(false) }
     var disablePin by remember { mutableStateOf("") }
+    // Signed revocation list JSON paste box (kept only in composition memory).
+    var revocationImport by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -87,7 +92,7 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                     if (ui.coRdeEnabled) {
                         "Device preferences, vault lock, developer mode, data controls and the honest claim ledger for this build."
                     } else {
-                        "Device preferences, CoRDe duress-PIN vault setup, developer mode, data controls and the honest claim ledger for this build."
+                        "Device preferences, optional two-PIN vault lock setup, developer mode, data controls and the honest claim ledger for this build."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = LetheMuted
@@ -165,28 +170,29 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Unlock with a PIN in the Vault tab. Disabling the lock requires the current real PIN and clears the PIN verifiers; existing packages and keys are not changed.",
+                        "Unlock with a PIN in the Vault tab. Disabling the lock requires the current PIN and clears the PIN verifiers; existing packages and keys are not changed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = LetheMuted,
                         lineHeight = 17.sp
                     )
                 } else {
-                    SectionLabel("CoRDe · duress PIN + pre-designated decoy")
+                    SectionLabel("Vault lock · two PINs + reserved package")
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "CoRDe is a duress PIN plus a pre-designated decoy package. It is NOT undetectable if the real PIN is coerced: entering the real PIN yields the real vault. " +
-                            "Entering the duress PIN destroys every real package KeySlot (each deletion confirmed) and leaves only the decoy package visible and openable. " +
-                            "PINs are stored only as PBKDF2-HMAC-SHA256 verifiers in app-private storage; plaintext PINs are never stored or logged. Disabled by default; requires explicit setup.",
+                        "Optional vault lock with two distinct PINs and one reserved package. It is NOT undetectable if the primary PIN is coerced: entering the primary PIN yields the real vault. " +
+                            "Entering the secondary PIN clears every other package KeySlot (each deletion confirmed), clears plaintext/staging caches, and immediately opens the reserved package with the same policy/slot enforcement; only that package is visible and openable. " +
+                            "Enabling requires the reserved package to be valid and currently openable (signature, bindings, integrity, manifest, policy time-lock/expiry/views and a live slot with a remaining view, checked without consuming a view). " +
+                            "PINs must be at least 6 characters and not all the same character. PINs are stored only as PBKDF2-HMAC-SHA256 verifiers in app-private storage; plaintext PINs are never stored or logged. Disabled by default; requires explicit setup.",
                         style = MaterialTheme.typography.bodySmall,
                         color = LetheMuted,
                         lineHeight = 18.sp
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        StatusChip("CoRDe disabled", LetheMuted)
+                        StatusChip("Vault lock off", LetheMuted)
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text("Reserved decoy package", style = MaterialTheme.typography.labelMedium, color = LetheMuted)
+                    Text("Reserved package", style = MaterialTheme.typography.labelMedium, color = LetheMuted)
                     Spacer(Modifier.height(6.dp))
                     if (visiblePackages.isEmpty()) {
                         Text(
@@ -200,7 +206,6 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                             visiblePackages.forEach { summary ->
                                 ChoiceChip(
                                     text = summary.meta.displayName.take(26) +
-                                        (if (summary.meta.isDecoy) " · decoy" else "") +
                                         " · ${summary.meta.id.take(10)}…",
                                     selected = selectedDecoy == summary.meta.id,
                                     modifier = Modifier.fillMaxWidth(),
@@ -213,7 +218,16 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                     OutlinedTextField(
                         value = realPin,
                         onValueChange = { realPin = it.take(64) },
-                        label = { Text("Real PIN") },
+                        label = { Text("Primary PIN (min 6 characters)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = realPinConfirm,
+                        onValueChange = { realPinConfirm = it.take(64) },
+                        label = { Text("Confirm primary PIN") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -222,27 +236,44 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                     OutlinedTextField(
                         value = duressPin,
                         onValueChange = { duressPin = it.take(64) },
-                        label = { Text("Duress PIN (must differ)") },
+                        label = { Text("Secondary PIN (must differ)") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = duressPinConfirm,
+                        onValueChange = { duressPinConfirm = it.take(64) },
+                        label = { Text("Confirm secondary PIN") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val pinsMatch = realPin.isNotEmpty() && realPin == realPinConfirm &&
+                        duressPin.isNotEmpty() && duressPin == duressPinConfirm
+                    if (realPinConfirm.isNotEmpty() && duressPinConfirm.isNotEmpty() && !pinsMatch) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("PINs do not match their confirmation fields.", style = MaterialTheme.typography.bodySmall, color = LetheRose)
+                    }
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = {
                             viewModel.enableCoRDe(realPin, duressPin, selectedDecoy)
                             realPin = ""
+                            realPinConfirm = ""
                             duressPin = ""
+                            duressPinConfirm = ""
                         },
-                        enabled = realPin.isNotEmpty() && duressPin.isNotEmpty() && selectedDecoy.isNotBlank(),
+                        enabled = pinsMatch && selectedDecoy.isNotBlank(),
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text("Enable CoRDe")
+                        Text("Enable vault lock")
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Enabling locks the vault; unlock with a PIN in the Vault tab. To change the reserved package later, disable CoRDe first and re-enable with fresh PINs.",
+                        "Enabling locks the vault; unlock with a PIN in the Vault tab. To change the reserved package later, disable the lock first and re-enable with fresh PINs.",
                         style = MaterialTheme.typography.bodySmall,
                         color = LetheMuted,
                         lineHeight = 17.sp
@@ -280,7 +311,7 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                 SectionLabel("Data & cache controls")
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Ciphertext, signed envelopes and wrapped slots live in no-backup app storage. A decrypted view lands in app cache only for the current session; clearing it does not change any package.",
+                    "Ciphertext, signed envelopes and wrapped slots live in no-backup app storage. A decrypted view lands in app cache only for the current viewing session and is deleted when you leave the package view, lock the vault, use the secondary PIN, clear the cache, or restart the app; screenshots/screen recording are blocked with FLAG_SECURE. Clearing the cache does not change any package. An external viewer you launch may copy the plaintext outside the app's control.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted,
                     lineHeight = 18.sp
@@ -309,28 +340,115 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
             }
         }
 
+        item(key = "revocation") {
+            LetheCard {
+                SectionLabel("Signed revocation list · offline verifier check")
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    when {
+                        ui.revocationError != null -> StatusChip("Revocation state error", LetheRose)
+                        !ui.revocationLoaded -> StatusChip("No revocation list", LetheMuted)
+                        else -> StatusChip("Revocation epoch ${ui.revocationEpoch}", LetheTeal)
+                    }
+                    if (ui.ownRingRevoked) StatusChip("Own ring revoked", LetheRose)
+                }
+                Spacer(Modifier.height(8.dp))
+                if (ui.revocationLoaded) {
+                    InfoRow("Epoch", ui.revocationEpoch?.toString() ?: "—", mono = true)
+                    InfoRow("Revoked entries", ui.revocationEntries.toString(), mono = true)
+                    InfoRow("List hash", shortHex(ui.revocationHash ?: "", 16, 8), mono = true, valueColor = LetheBlue)
+                    InfoRow("Issuer signature", "verified under pinned issuer", valueColor = LetheTeal)
+                    InfoRow(
+                        "This phone's ring",
+                        if (ui.ownRingRevoked) "revoked — rejected" else "not revoked",
+                        valueColor = if (ui.ownRingRevoked) LetheRose else LetheTeal
+                    )
+                } else if (ui.revocationError != null) {
+                    Text(
+                        "Stored revocation state is corrupt or unreadable; revocation checks fail closed. ${ui.revocationError}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LetheRose
+                    )
+                } else {
+                    Text(
+                        "No signed revocation list has been imported yet. Rings are still checked against the pinned issuer and per-tap TERA; importing a list enables revocation rejection at ring import/load, peer pin and session start.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LetheMuted
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                InfoRow("Pinned issuer", shortHex(PocIssuer.PUBLIC_KEY_HEX, 16, 8), mono = true)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Import the JSON signed by the offline provisioning authority. The list is verified under the pinned issuer public key; rollback (lower epoch), forks (same epoch with a different list) and wrong-issuer/tampered lists are rejected, and corrupt stored state fails closed. Offline limit: a revoked ring is rejected only by verifiers that hold the current signed list — an un-updated device can still be shown the old ring. Recovery/replacement rings are minted only by the offline authority (issuer recover), which also emits a new signed revocation list; this app cannot self-recover without it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LetheMuted,
+                    lineHeight = 18.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = revocationImport,
+                    onValueChange = { revocationImport = it },
+                    label = { Text("Signed revocation list JSON") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 6
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        viewModel.importRevocationList(revocationImport)
+                        revocationImport = ""
+                    },
+                    enabled = revocationImport.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    border = BorderStroke(1.dp, LetheOutline)
+                ) { Text("Import signed revocation list", color = LetheText) }
+            }
+        }
+
+        item(key = "trust-anchor") {
+            LetheCard {
+                SectionLabel("Trust anchor · issuer public key")
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (PocIssuer.factoryMode) {
+                        "Debug/factory build: pins the documented non-production test issuer public key and carries its test seed so one test phone can provision rings locally. Never use for real secrets."
+                    } else {
+                        "Release verifier-only build: pins the production-style issuer public key below and carries NO issuer private seed. Rings and signed revocation lists must be produced by the offline provisioning authority and imported."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LetheMuted,
+                    lineHeight = 18.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                MonoBlock(PocIssuer.PUBLIC_KEY_HEX.chunked(64).joinToString("\n"), textColor = LetheBlue)
+            }
+        }
+
         item(key = "claims") {
             LetheCard(containerColor = androidx.compose.ui.graphics.Color(0xFF0B1626), borderColor = LetheBlue.copy(alpha = 0.25f)) {
                 SectionLabel("Claim ledger · what this build shows")
                 Spacer(Modifier.height(8.dp))
                 ClaimLine(
-                    "Implemented in code (v2)",
-                    "Ed25519 identities and issuer-attested 128-byte rings; signed Tap1/Tap2 v2 with full-transcript challenge binding; X25519 + HKDF-SHA256 session keys; per-chunk FSKE keys with AAD context and authenticated manifest (ciphertext digest + HMAC-SHA256 manifest MAC); AES-256-GCM v2 frames; signed PCCP v2 envelope with policy_digest, recipient_pub binding, time-lock not_before, expiry and multi-policy; wrapped KeySlot lifecycle with confirmed deletion; measured AOTBC from real tap timing, accelerometer motion variance, retries and TERA attestation; TERA two-record NDEF ring + monotonic signed counter (owner self-attest, peer pin rollback check); CoRDe PBKDF2 duress PIN + pre-designated decoy with real-key destruction; real NFC + Wi-Fi Direct / manual-IP TCP transport; factory issuer split (debug factory-enabled, release verifier-only); v2 test bench 22 invariants / 30 attacks / 14 Python vectors.",
+                    "Implemented in code",
+                    "Ed25519 identities and issuer-attested 128-byte rings; signed Tap1/Tap2 with full-transcript challenge binding and a signed per-tap TERA proof (meta.tera counter + 105-byte device-signed record; owner self-attest with interrupted-attestation repair; peer pin baseline and monotonic tap audit); X25519 + HKDF-SHA256 session keys; v3 per-chunk FSKE ratchet with AAD context and authenticated manifest (ciphertext digest + HMAC-SHA256 manifest MAC); AES-256-GCM frames; signed PCCP envelope with policy_digest, recipient_pub binding, time-lock not_before, expiry and carried multi-policy; wrapped KeySlot lifecycle with confirmed deletion; device-reported AOTBC telemetry (tap timing, accelerometer motion variance, retries, attestation) with hard range gates and a signed extra verification round (fresh challenge/nonce, second NFC tap, transcript hash bound into the keys) when valid gates score below 0.70; signed issuer revocation list import with epoch/rollback/fork/issuer checks (rejects revoked rings at load/import, peer pin and session start); optional two-PIN vault lock (PBKDF2 verifiers + reserved package validated before enabling) whose secondary PIN destroys all other slots, clears caches and auto-opens the reserved package with normal policy enforcement; real NFC + Wi-Fi Direct / manual-IP TCP transport; FLAG_SECURE; factory issuer split (debug factory-enabled, release verifier-only) with release hardware-backed identity requirement and app-level biometric/device-credential gate before signing; test bench 22 invariants / 30 attacks / 14 Python vectors plus v3 suites.",
                     LetheTeal
                 )
                 ClaimLine(
                     "Validated in this build",
-                    "JVM unit tests cover the v1 reference suites and the v2 suites: 22 v2 invariants, 30 v2 attacks, 14 v2 Python reference vectors, plus v2 data/session/vault tests. Android instrumentation tests compile; debug and release APKs build. Physical NFC + TERA + AOTBC and Wi-Fi Direct/manual-IP behavior must be validated on the two-phone hardware test. Keystore Ed25519 is used where the probe passes with a Keystore-wrapped software fallback otherwise; Keystore AES wrapping keys are used per package, but the public API does not report their security level, so no TEE/StrongBox wrapping claim is made.",
+                    "JVM unit tests cover the v1 reference suites, v2/v3 protocol, session, extra-round, TERA binding, revocation and hardware-policy logic; Android instrumentation tests exercise Keystore, data stores, vault, decoy validation/auto-open, revocation store and loopback session paths on an emulator; debug and release APKs build. Physical NFC + TERA + AOTBC and Wi-Fi Direct/manual-IP behavior must be validated on the two-phone hardware test. In release builds hardware-backed signing requires AndroidKeyStore Ed25519 at TEE/StrongBox (API 33+) with no wrapped-software fallback, and a real BiometricPrompt/device-credential authentication must succeed before signing; debug builds allow Keystore-software/wrapped-software and bypass the prompt for emulator automation. Keystore AES wrapping keys are used per package, but the public API does not report their security level, so no TEE/StrongBox wrapping claim is made.",
                     LetheBlue
                 )
                 ClaimLine(
                     "Limitations & honest limits",
-                    "Not formally verified. No post-quantum migration yet. TERA detects stale/replayed tag copies and counter rollback, but does not prevent a simultaneous clone made before the next attestation and does not replace the device private key. CoRDe is a duress PIN + pre-designated decoy; it is not undetectable if the real PIN is coerced. AOTBC is a measured admission gate only (score >= 0.70) and is never an HKDF input. AndroidKeyStore wrapping-key security level is not exposed via public API. There is no physical NAND sanitisation guarantee. Debug builds embed the documented non-production test issuer seed; release builds are verifier-only and require importing a factory-provisioned ring.",
+                    "Not formally verified. No post-quantum migration yet. TERA detects stale/replayed tag copies and counter rollback at the next local check, but does not prevent a simultaneous clone made before the next attestation and does not replace the device private key. The AOTBC extra round and per-tap TERA are liveness/freshness and transcript-binding controls, not physical-distance or clone proofs; AOTBC inputs are device-reported, never HKDF input, and hard-gate failures still reject immediately. Revocation is enforced only by verifiers holding the current signed list (offline limit), and corrupt stored revocation state fails closed. The two-PIN vault lock with a reserved package is procedural and not undetectable if the primary PIN is coerced; each secondary-PIN auto-open consumes one policy view. Biometric gating is app-level (no Keystore CryptoObject/user-auth-bound key) and cancellation/errors fail closed. Plaintext cache copies are deleted on leaving a package, lock, secondary-PIN unlock and app start, but external viewers may copy already-delivered plaintext. AndroidKeyStore wrapping-key security level is not exposed via public API. There is no physical NAND sanitisation guarantee. Debug builds embed the documented non-production test issuer seed; release builds are verifier-only and require importing a factory-provisioned ring. Recovery requires the offline provisioning authority (issuer recover) to mint a replacement ring and signed revocation list.",
                     LetheAmber
                 )
                 ClaimLine(
                     "Out of scope",
-                    "Device malware or compromise, relay/distance attacks, side channels, a malicious viewer that skips the cooperating gate, copies made of already-delivered plaintext, coercion beyond CoRDe's explicit duress-PIN setup, and flash-level physical sanitisation. Nothing here is formally verified or unhackable.",
+                    "Device malware or compromise, relay/distance attacks, side channels, a malicious viewer that skips the cooperating gate, copies made of already-delivered plaintext, coercion beyond the optional two-PIN vault lock setup, un-updated verifiers that never import the revocation list, and flash-level physical sanitisation. Nothing here is formally verified or unhackable.",
                     LetheRose
                 )
             }
@@ -368,7 +486,7 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
             text = {
                 Column {
                     Text(
-                        "Enter the current real PIN to remove the vault lock. Existing packages and keys are not changed.",
+                        "Enter the current PIN to remove the vault lock. Existing packages and keys are not changed.",
                         color = LetheMuted
                     )
                     Spacer(Modifier.height(10.dp))
@@ -399,7 +517,9 @@ fun SettingsScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                     confirmDisable = false
                     viewModel.disableCoRDe(supplied)
                     realPin = ""
+                    realPinConfirm = ""
                     duressPin = ""
+                    duressPinConfirm = ""
                 }) { Text("Disable", color = LetheRose) }
             },
             dismissButton = {

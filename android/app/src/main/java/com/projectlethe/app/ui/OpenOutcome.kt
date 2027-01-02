@@ -76,14 +76,14 @@ fun ViewOutcomeCard(
             } else {
                 Text(
                     "Decrypted copy ready · ${formatBytes(outcome.stats.plaintextBytes)}\n" +
-                        "The file is held in app cache for this viewing session.",
+                        "The file is held in app cache only for this viewing session and is deleted when you leave this package view, lock the vault, use the secondary PIN, clear the cache, or restart the app. An external viewer you open may copy it outside the app.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LetheText
                 )
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                "Recovered ${outcome.stats.plaintextBytes} B in ${outcome.stats.chunkCount} v2 frame(s); policy, manifest digest, manifest MAC and every FSKE/GCM tag verified.",
+                "Recovered ${outcome.stats.plaintextBytes} B in ${outcome.stats.chunkCount} frame(s); policy, manifest digest, manifest MAC and every FSKE/GCM tag verified.",
                 style = MaterialTheme.typography.bodySmall,
                 color = LetheMuted
             )

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.projectlethe.app.ReplayHardeningTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2027-01-01T19:46:27" hostname="BENEDICT_LAP" time="0.42">
+  <properties/>
+  <testcase name="replayCacheFullFailsClosedWithoutEvictingFreshNonces" classname="com.projectlethe.app.ReplayHardeningTest" time="0.042"/>
+  <testcase name="timestampedWindowPrunesOnlyAfter60Seconds" classname="com.projectlethe.app.ReplayHardeningTest" time="0.01"/>
+  <testcase name="legacyPlainSnapshotIsAcceptedWithImplicitNowTimestamp" classname="com.projectlethe.app.ReplayHardeningTest" time="0.006"/>
+  <testcase name="moreThan128FreshNoncesDoNotEvictTheFirstNonceWithinWindow" classname="com.projectlethe.app.ReplayHardeningTest" time="0.36"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,16 +1,22 @@
-# LETHE v2 — Independent Security & Conformance Review (Final)
+# LETHE v2 — Internal AI-Assisted Security & Conformance Review (Final; historical pre-audit sections + superseding post-audit verdict)
+
+**Provenance correction:** this is an **internal AI-assisted review**, not an independent human/third-party audit. The delegated review subagents used the same provider/model family as the implementation (`tokenharbor/deepseek-v4.1-flash-1214`) in separate contexts; there is no human reviewer identity, affiliation or signature. See `AGENT_LOG.md`. Do not cite as "independent review" in papers/patents.
+
+**Document status:** §§1–6 are the **historical pre-remediation review** (they contain stale counts/hashes and the older PASS WITH FIXES/High findings; kept as an audit trail). §§7–8 are the post-fix re-review and R1 close-out (historical verdict PASS). **§9 supersedes all earlier verdicts** with the post-adversarial-audit consolidated verdict: **PASS WITH FIXES after remediation; remaining accepted limitations listed**. The five adversarial audit reports (`AUDIT_*.md`) are separate evidence documents, kept intact.
 
 **Review date:** 2027-01-01
 **Scope:** `android/` v2 Android app (`com.projectlethe.app`, versionName 2.0.0), Kotlin v2 core, data/link/UI layers, Python reference/vectors, tests and docs.
 **Method:** Read-only source audit (no code changes), comparison of `docs/PROTOCOL_V2.md` against `core/v2/*.kt`, `tools/reference_v2.py` and integration call sites, inspection of built outputs/APK DEX, archived JUnit XML and lint report, and a fresh run of `tools/check_v2_reference.py`. Evidence was collected on the live tree; note that `docs/TESTING.md`, `STATUS.md` and `HARDWARE_TEST_GUIDE.md` were being edited concurrently during this review (timestamps 15:23–15:27), so doc line numbers were re-checked at the end.
 
-**Verdict: PASS** (final, after R1 close-out — see §8; historical verdicts were PASS WITH FIXES before H1–H4 remediation and before the R1 PIN gate; no High/Blocking findings remain; accepted Low residuals are listed in §8)
+**Historical verdict (superseded by §9): PASS (after R1 close-out — see §8; historical verdicts were PASS WITH FIXES before H1–H4 remediation and before the R1 PIN gate).** The later adversarial audit found remaining overclaims and bugs; use §9 / `AUDIT_SUMMARY_V2.md` for the current status, not this header.
 
-The v2 cryptographic core is byte-for-byte conformant to `PROTOCOL_V2.md` and the Python reference (vectors 14/14, 26 invariants + 32 attacks, 33/33 Python checks). No Critical issue was found in the cryptography, wire formats, key schedule, AEAD/AAD, manifest/receipt MACs, PCCP signature/policy binding, TERA format, or the pre-accept GCM pass. Several **High** integration/product issues remain in CoRDe duress handling, time-lock delivery, and the release issuer split; these should be fixed before the hardware run/paper claims.
+> Historical summary (pre-audit): the v2 cryptographic core was byte-for-byte conformant to `PROTOCOL_V2.md` and the Python reference (vectors 14/14, 26 invariants + 32 attacks, 33/33 Python checks). No Critical issue was found in the cryptography, wire formats, key schedule, AEAD/AAD, manifest/receipt MACs, PCCP signature/policy binding, TERA format, or the pre-accept GCM pass. At the time of the initial review several **High** integration/product issues remained in CoRDe duress handling, time-lock delivery, and the release issuer split; those specific findings were later fixed, but the adversarial audit then found further issues and overclaims (see §9).
 
 ---
 
 ## 1. Verified state of tests, builds and counts
+
+> **Historical (pre-remediation) section — superseded.** The vector hash (`bac29aad…`), APK sizes/hashes, instrumentation "37 methods compile, not run" and other values below are stale 2027-01-01 early-review values retained as an audit trail. See §7/§8 for later re-review evidence and TESTING/STATUS for the current synced post-audit-remediation counts/hashes.
 
 | Item | Claim checked | Observed | Result |
 |---|---|---|---|
@@ -47,6 +53,8 @@ Noted conformance deviations (none are crypto breaks; see Low findings): Kotlin 
 ---
 
 ## 3. Findings
+
+> **Historical pre-remediation findings (H1–H4, M1–M6, L*).** These were addressed in §§7–8 per the pre-audit review; the adversarial audit later found additional issues and overclaims (see §9 and `AUDIT_SUMMARY_V2.md`). The "PASS WITH FIXES" and "High remain" statements in §§3–6 are historical and superseded by §9.
 
 Severity key: **Critical / High / Medium / Low / Nit**. Accepted/disclosed limits are separated in §5.
 
@@ -256,7 +264,7 @@ All claimed fixes **H1, H3, H4, M1, M3, M5 and the streaming/manifestKey Low fix
 |---|---|
 | Debug APK | `app/build/outputs/apk/debug/app-debug.apk`, **21,045,844 B**, SHA-256 `228C47027C9A1A5A8AFA81FD4B7833458E684464ED6897AADB2A177CD581BAA2` (matches claimed) |
 | Release APK | `app/build/outputs/apk/release/app-release.apk`, **14,864,387 B**, SHA-256 `A56C31BF6ED88A7775406D082A90EC3C05BF5F98A2A3C33E4CE39B7DC2D4356C` (matches claimed) |
-| Release seed scan | Release APK `classes*.dex` seed hits: **0** (no factory seed `5e1f…`, no vector seed `8df43a26…`); release BuildConfig `LETHE_FACTORY_MODE=false`, seed `""`. Vector-fixture seed remains only in `assets/lethe_v2_vectors.json` as documented in R6. |
+| Release seed scan | Historical/pre-audit: release APK `classes*.dex` seed hits: **0** for factory seed (`5e1f…`) and v2 vector seed `8df43a26…`; release BuildConfig `LETHE_FACTORY_MODE=false`, seed `""`. **Correction (claims audit):** release assets contain both `lethe_v2_vectors.json` and legacy `lethe_vectors.json` public test-fixture seeds (not "only" the v2 fixture); the factory seed is absent but the pinned issuer public key derives from the public factory test seed (not a trust anchor). |
 | JVM tests | Fresh archived XML (`app/build/test-results/testDebugUnitTest`, 2027-01-01T10:32 UTC): **85/85**, 0 failures/errors/skipped (V2Protocol 58, V2SelfTest 3 methods 22/30/14, RealSessionV2 10, DataV2 7, v1 CoreProtocol 4, v1 RealSession 3) |
 | Lint | **0 errors, 13 warnings** (`app/build/reports/lint-results-debug.xml`, `docs/test-results/lint-debug.xml`) |
 | Instrumentation | Archived `docs/test-results/TEST-smarterphone-test(AVD) - 14-_app-.xml`: **39/39 passed**, 0 failures/errors/skipped on API 34 emulator. This result predates the UI-only R1 change; no emulator/device is attached (`adb devices` empty), so it was not re-run. No Compose/UI tests cover the disable dialog. |
@@ -275,8 +283,26 @@ All remaining items are Low/defense-in-depth or documentation:
 - **R7 (Low, docs):** several docs still need syncing to final evidence (new APK hashes, vector hash `4e109aa6…`, instrumentation 39/39, VaultV2 15/V2Data 7); no code impact. Also accepted/disclosed project limits stand: no NFC/TERA/AOTBC/Wi-Fi Direct physical hardware validation yet, emulator-only instrumentation (no NFC/Wi-Fi Direct), no formal verification/Tamarin, no post-quantum, no TEE/StrongBox claim, no physical NAND sanitisation, CoRDe procedural (real PIN coerced yields real vault), TERA clone window, AOTBC heuristic (sender-reported).
 - **Accepted test gap:** R1 disable-dialog flow has no Compose test (noted above); one instrumentation run predates the UI-only change.
 
-### 8.4 Final verdict
+### 8.4 Final verdict (historical pre-audit close-out — superseded by §9)
 
-**Final verdict: PASS**
+**Historical verdict: PASS** (pre-audit remediation close-out).
 
-No Critical, High, or Blocking finding remains. H1–H4, M1, M3, M5, the streaming `verifyStaged(File)`, the manifestKey HKDF invariant, and R1 (real-PIN-gated CoRDe disable) are verified in code/build/evidence; the v2 cryptographic core remains conformant with `PROTOCOL_V2.md` and the Python reference (85/85 JVM, 33/33 Python, 14/14 vectors, lint 0 errors, final debug/release APKs match the reported hashes, archived instrumentation 39/39 on API 34 emulator). Remaining items are accepted Low residuals and documentation sync (§8.3); hardware validation remains pending as disclosed.
+No Critical, High, or Blocking finding was recorded in the pre-audit review. H1–H4, M1, M3, M5, the streaming `verifyStaged(File)`, the manifestKey HKDF invariant, and R1 (real-PIN-gated CoRDe disable) were verified in code/build/evidence; the v2 cryptographic core remains conformant with `PROTOCOL_V2.md` and the Python reference (baseline 85/85 JVM, 33/33 Python, 14/14 vectors, lint 0 errors, final debug/release APKs, archived instrumentation 39/39 on API 34 emulator). **This verdict is superseded by the adversarial audit and §9**: several claims (FSKE forward security, measured AOTBC, TERA clone-proof, CoRDe undetectable/no package list while locked, release issuer trust anchor, crypto-erasure = plaintext erasure) were overstated/false, and additional bugs were found. Full verdict: **PASS WITH FIXES after remediation; remaining accepted limitations listed**.
+
+---
+
+## 9. Post-adversarial-audit superseding verdict (2027-01-01; synced with AUDIT_SUMMARY_V2)
+
+**Verdict: PASS WITH FIXES after remediation; remaining accepted limitations listed.** (This supersedes the earlier PASS / PASS WITH FIXES statements in §§1–8.)
+
+**Provenance:** internal AI-assisted review and five internal adversarial audits by same-model subagents; **not** independent human/third-party review. Reports: `AUDIT_CRYPTO_PROTOCOL.md`, `AUDIT_ANDROID_HARDWARE.md`, `AUDIT_CLAIMS_EVIDENCE.md`, `AUDIT_REDTEAM.md`, `AUDIT_PATENT_NOVELTY.md`; consolidated honest verdict in `AUDIT_SUMMARY_V2.md`.
+
+**What the audits confirmed as real:** primitives and wire byte formats are real and byte-consistent; v2 protocol/data/link/UI flow implemented; deterministic JVM/Python/vector evidence and archived emulator instrumentation are real engineering evidence (baseline counts; final post-remediation counts/hashes in `STATUS.md`/`TESTING.md`); key destruction within the cooperating runtime; corrupt-state fail-closed; scripted attacks catch tamper/forgery classes.
+
+**Overclaims/false claims corrected in docs:** FSKE/forward-secret (actually per-chunk HKDF, masterKey retained wrapped in KeySlot); measured AOTBC as admission security (sender-reported heuristic, spoofable, arbitrary weights); TERA clone-proof/issuer-attested (device-signed counter, TOFU first contact, equal counters accepted, clone window, plain prefs); CoRDe undetectable/no indicators anywhere/opens decoy (procedural, shows/filters only, static copy/logs/Home leak/Dev gating issues at audit); "no package list while locked" and "Transfer/Settings/Dev gated" (false at audit; code remediation for Home/top bar/Dev route tracked in STATUS); crypto-erasure = plaintext erasure (viewer cache remains until cleared); release issuer trust anchor (pinned key derives from public test seed; anyone can mint POC rings; release assets carry public v1/v2 test seeds); cryptographic time-lock (app-enforced view gate); independent review (same-model internal AI-assisted); orphan-slot sweep validated on emulator (no test at audit; added during remediation); JVM exact count assertions (were lower bounds); root README NIST SP 800-88 / "resistant to all known attack vectors" / v1 15/15 green claims.
+
+**Remediation status:** code fixes landed during the audit remediation are verified in `STATUS.md` (AOTBC hard range gates + removed passing defaults; PIN min length 6 + confirmation + neutralized UI/log copy; `visiblePackages` hides packages while locked on Home/Vault/top bar with `UiStateTest`; Developer route blocked while locked; TERA interrupted-attestation repair test; orphan-slot sweep test; recovery/rotate device-key visibility; exact-count test assertions; archived Python output). Items still open/pending in code at sync are listed there too (issuer seed rotation / trust anchor; plaintext cache eager clear / FLAG_SECURE; unlock throttling; TERA reset scoping; CoRDe disable distinguishing duress; AOTBC spoofability; hardware validation; formal proofs).
+
+**Accepted remaining limitations (must travel with any claim):** physical NFC/TERA/AOTBC/Wi-Fi Direct never hardware-validated; no measurements/baselines/user study; AOTBC sender-reported heuristic (not a security control); TERA TOFU/equal-counter/clone-window, device-signed; CoRDe procedural/not undetectable (real PIN coercion; disable distinguishes duress; no throttle); issuer pinned key is a public test key (not a trust anchor); per-chunk HKDF not forward-secret; app-enforced not-before not cryptographic time-lock; crypto-erase key destruction only, plaintext viewer cache remains until cleared, no NIST/FLAG_SECURE; Keystore may be software (no TEE/StrongBox claim); classical crypto (no PQ); Tamarin draft exists but not machine-checked/proved and no game-based definitions/reductions; no recovery flow/QR/side-channel analysis; low novel delta / standard composition (not a research contribution or strong patent as claimed); engineering/systematisation report defensible.
+
+**Final verdict: PASS WITH FIXES after remediation; remaining accepted limitations listed.** This is an engineering-prototype verdict, not a security certification or formal verification.

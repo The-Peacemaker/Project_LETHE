@@ -1,3 +1,5 @@
+> **Final remediation update (2027-01-02):** the remaining SRS/SDD/Report gaps were implemented in code where technically real after the audit/claims rewrite: v3 FSKE ratchet schedule (`fske_ratchet_v3`, v2 wire/vectors preserved), replay-cache freshness/fail-closed hardening, AOTBC hard gates plus signed weak-tap extra verification round bound into v3 keys, per-tap signed TERA binding with pinned/monotonic peer counters, signed issuer revocation list Kotlin core + Android store/import + offline `revoke`/`recover` CLI, CoRDe reserved-package validation and auto-open after confirmed key destruction, release issuer trust-anchor split (`8fe343fc...9f44`, no release private seed stored), release TEE/StrongBox Ed25519 policy + app-level biometric/device-credential signing gate, `FLAG_SECURE`, and eager plaintext-cache clearing. Final evidence: **146/146 JVM, 63/63 API-34 emulator instrumentation, lint 0 errors, Python v2 33/33, v3 10/10, revocation 130/130**; debug/release APK hashes in [TESTING.md](TESTING.md), authoritative status and remaining limits in [STATUS.md](STATUS.md). Where this document still describes pre-remediation gaps (e.g. no v3 ratchet, no FLAG_SECURE, release pins test issuer key, no recovery flow, decoy not auto-opened), **STATUS.md supersedes it**.
+
 # LETHE v2 — Evaluation Plan
 
 Purpose: turn the implemented v2 Android product flow into paper-grade,
@@ -10,7 +12,15 @@ measurements, H2 relay experiment, physical erasure/duress run) and from
 no lemma proved). If a mechanism is not exercised on the required hardware,
 record "not tested (hardware unavailable)", never a pass.
 
-Final verified snapshot (2027-01-01, app 2.0.0, versionCode 3):
+**Status (audit-corrected, 2027-01-01): NO hardware evaluation has been
+performed and NO measurements have been collected** (no NFC/TERA/AOTBC/Wi-Fi
+Direct physical results, no performance numbers, no baselines, no user study).
+AOTBC has no empirical calibration; its inputs are sender-reported and the
+red-team audit showed fabricated values pass. See `AUDIT_SUMMARY_V2.md` and
+`STATUS.md` for remediation status; final post-remediation test counts/hashes
+are synced in `STATUS.md`/`TESTING.md`.
+
+Baseline snapshot (2027-01-01, app 2.0.0, versionCode 3; pre-audit remediation):
 
 - JVM **85/85**: `V2ProtocolTest` 58 (26 invariants + 32 attacks),
   `V2SelfTestTest` 3 methods → 22 invariants / 30 attacks / 14 vector checks,
@@ -52,10 +62,10 @@ Hypotheses and their v2 mapping:
 | **H1a** | The v2 core rejects the scripted adversarial battery and satisfies the positive invariants | `core/v2/*.kt`; `V2ProtocolTest.kt` (26 invariants, 32 attacks); `V2SelfTestTest.kt` (22/30/14); `check_v2_reference.py` (33 checks) | Deterministic pass/fail (JVM + Python) | **Done and archived** (85/85 JVM, 33/33 Python) |
 | **H1b** | Kotlin v2 and Python v2 are byte-identical for all committed wire formats | `TapV2.kt`, `KeysV2.kt`, `TransferV2.kt`, `PolicyV2.kt`, `TeraV2.kt`, `CoRDe.kt` vs `reference_v2.py`; `lethe_v2_vectors.json` | Byte comparison + regenerated vectors | **Done** (14/14 vector checks, 3 identical copies, SHA-256 `4e109aa6…c053ea`) |
 | **H1c** | The wired Android flow enforces vault/CoRDe/time-lock/erasure/loopback behaviour on device | `VaultStoreV2`, `CoRDeStore`, `SealedKeySlotStore`, `RealSessionV2`; emulator instrumentation | Instrumented tests on API 34 emulator | **Done on emulator** (39/39); physical phone pending |
-| **H2** | A measured AOTBC separates physical-tap sessions from relayed/remote attempts at threshold 0.7 without affecting key derivation | `V2.aotbcScore`, `AotbcInput`, `HandshakeV2.audit`; `AotbcCollector` + `NfcScreen` measured wiring | Controlled experiment, classification metrics | Wiring implemented; **physical experiment pending** |
-| **H3** | v2 overhead (FSKE HKDF, deterministic nonce, 164-B AAD, manifest/receipt HMAC, atomic file open) is acceptable on mobile hardware | `TransferV2.sealBytes/openBytes/sealFile/openFile/verifyStaged`, `KeysV2.chunkKey` | Latency, throughput, memory, energy proxy | Harness/spec ready; JVM + phone measurements pending |
-| **H4** | Erasure and duress semantics hold in the cooperating runtime: final view destroys the keyslot and denies re-access; duress destroys all real slots except single designated decoy and opens decoy without real plaintext | `VaultStoreV2` (`viewPackage`, `destroyAllExceptDecoy`, `markDecoy`), `CoRDeStore`, `CoRDe.classify`, UI gating | Instrumented device tests, observed state | **Emulator 39/39 covers vault/CoRDe/erasure**; physical phone run pending |
-| **H5** | TERA detects rollback/replayed tag copies at next self-attestation/peer pin and caps AOTBC when missing, within its clone-window limit | `TeraV2.checkSelfAttest/checkPeerPin/parseAndVerify`, `NfcRing` two-record NDEF, `TeraStore`, `NfcScreen` | Device tests with NTAG215 tags; counter logs | JVM/emulator store tests done; **physical NTAG215 run pending** |
+| **H2** | A measured AOTBC separates physical-tap sessions from relayed/remote attempts at threshold 0.7 without affecting key derivation | `V2.aotbcScore`, `AotbcInput`, `HandshakeV2.audit`; `AotbcCollector` + `NfcScreen` wiring | Controlled experiment, classification metrics | **Audit correction:** AOTBC is sender-reported/signed, receiver recomputes consistency only, spoofable by a key-owning peer, arbitrary uncalibrated weights; no physical experiment has been run and the hypothesis as stated is not a valid security claim. Treat as telemetry/unvalidated heuristic. |
+| **H3** | v2 overhead (per-chunk HKDF, deterministic nonce, 164-B AAD, manifest/receipt HMAC, atomic file open) is acceptable on mobile hardware | `TransferV2.sealBytes/openBytes/sealFile/openFile/verifyStaged`, `KeysV2.chunkKey` | Latency, throughput, memory, energy proxy | Harness/spec only; **no JVM or phone measurements collected** |
+| **H4** | Erasure and duress semantics hold in the cooperating runtime: final view destroys the keyslot and denies re-access (key destruction; viewer plaintext cache remains until cleared); duress destroys all real slots except single designated decoy and filters UI to the decoy without real plaintext | `VaultStoreV2` (`viewPackage`, `destroyAllExceptDecoy`, `markDecoy`), `CoRDeStore`, `CoRDe.classify`, UI gating | Instrumented device tests, observed state | **Baseline emulator 39/39 covers vault/CoRDe/key destruction**; physical phone run pending; audit found Home locked leak/static-copy/log/gating gaps and no orphan-sweep test (see STATUS/TESTING) |
+| **H5** | TERA detects lower-counter/rolled-back tag copies at next self-attestation/peer pin, within its TOFU/equal-counter/clone-window limits | `TeraV2.checkSelfAttest/checkPeerPin/parseAndVerify`, `NfcRing` two-record NDEF, `TeraStore`, `NfcScreen` | Device tests with NTAG215 tags; counter logs | JVM/emulator store tests done; **physical NTAG215 run pending**; device-signed not issuer-signed; first contact TOFU; equal counters accepted; missing TERA rejects the NFC read (no core AOTBC cap) |
 
 ## 1. H1a — deterministic adversarial battery
 
@@ -145,13 +155,19 @@ cell; ≥ 100 per condition overall if feasible. Pre-register the threshold
 (0.7) and avoid tuning on test data; if weights are recalibrated, report the
 calibration set separately.
 
-**Honesty notes.** AOTBC is an admission heuristic, not a distance-bounding
-or relay-proof mechanism. Inputs are measured by the sender and self-reported
-in the signed tap; `attestation` is a signed boolean in core and only tied to
-a valid TERA read by the UI flow. Relay success/failure depends on the attack
-implementation and environment; report the attack model. Never claim "relay
-resistant" from a lab separation; claim "separated in our setup with these
-inputs".
+**Honesty notes (audit-corrected).** AOTBC is a sender-reported heuristic,
+not a distance-bounding, relay-proof, or admission security mechanism.
+Inputs are measured/signed by the sender; the receiver only recomputes
+consistency against those self-reported values and never compares to its own
+measurement; a malicious peer can sign fabricated passing values (red-team
+forged score 0.985). `attestation` is a signed boolean in core, not bound to
+TERA; the UI requires a valid TERA read and aborts if missing. The weights and
+threshold are arbitrary and uncalibrated; one component can be arbitrarily
+bad and still pass (e.g. 10000 ms tap / motion_var=1000 / 100 retries with
+attestation=true → 0.8; 0 ms → 0.995). A relay experiment with a
+modified/hostile sender cannot falsify the heuristic's security value because
+the sender controls the inputs; report results only as telemetry. Never claim
+"relay resistant" or "measured admission security control".
 
 ## 4. H3 — performance and overhead
 
@@ -231,14 +247,17 @@ note thermal throttling. Do not mix emulator and phone numbers.
 2. Crash injection: kill the process between successful decrypt and destroy;
    relaunch; confirm no new view and cleanup retry. Repeat 5×.
 3. Duress: set real PIN, duress PIN, single designated decoy; enter duress
-   PIN; verify all real slots destroyed (debug), decoy only visible/openable,
-   real package unreadable, UI hides decoy/duress markers and uses neutral
-   notices; then on a fresh package enter real PIN and verify normal open;
-   wrong PIN yields NONE; corrupt CoRDe state keeps vault locked. Post-review
-   R1: disabling CoRDe/vault lock from Settings requires re-entering the real
-   PIN (`LetheViewModel.disableCoRDe`); a duress or wrong PIN is rejected
-   without disabling the lock or unlocking the vault — verify this too.
-   Repeat 5×.
+   PIN; verify all real slots destroyed (debug), only the designated decoy is
+   visible (the app shows/filters it; it is not auto-opened), real package
+   unreadable, notices neutral, static copy/log/Dev/Settings surface behavior
+   checked honestly (audit found limits unless code remediation closed them —
+   see STATUS), then on a fresh package enter real PIN and verify normal open;
+   wrong PIN yields NONE; corrupt CoRDe state keeps vault locked. R1:
+   disabling CoRDe/vault lock from Settings requires re-entering the real PIN
+   (`LetheViewModel.disableCoRDe`); a duress or wrong PIN is rejected without
+   disabling the lock or unlocking the vault — verify this too. Also check
+   Home/top-bar package visibility while locked and after lock/restart, and
+   whether Dev/Transfer are gated. Repeat 5×.
 4. Time-lock: send a package with `not_before` future (+1/+5 min); verify
    receiver accepts/stages and view denies "policy not yet valid
    (time-locked)" without consuming the slot, then succeeds after the time.
@@ -248,9 +267,12 @@ deletion (ms); number of retries; denial message; decoy-open latency; count
 of real plaintext leaks (must be 0 in duress).
 
 **Honesty notes.** Crypto-erase style only: deleting the Keystore key is the
-defensible step. No claim that NAND blocks are erased; no NIST SP 800-88
-claim; plaintext delivered to the viewer is outside the guarantee. CoRDe is
-procedural and not undetectable if the real PIN is coerced; the UI is a
+defensible step; the decrypted viewer copy remains in app cache until cleared
+(process start, lock/duress, delete, Settings) and is not plaintext erasure.
+No claim that NAND blocks are erased; no NIST SP 800-88 claim; plaintext
+delivered to the viewer or copied externally is outside the guarantee. CoRDe
+is procedural and not undetectable if the real PIN is coerced; static copy,
+logs and Dev surfaces have revealed the feature at audit; the UI is a
 research prototype. Corrupt state fails closed (locked, classify NONE).
 
 ## 6. H5 — TERA behaviour (two-record NFC wired; physical run pending)
@@ -277,10 +299,12 @@ writes, tearing and clone-window checks are pending.**
 4. Clone window: copy tag at counter=c, use copy at a second peer before
    owner increments; record whether accepted (expected: accepted — this is
    the honest limit); then increment and present copy; expect rejection.
-5. Missing/tampered TERA: remove second record or flip a byte; hardware flow
-   must set `attestation=false`, AOTBC score ≤ 0.6, rejected at 0.7; record
-   error. (Core `LetheDeviceV2` alone does not enforce this link; the
-   `NfcScreen`/UI flow requires a valid TERA read before pinning.)
+5. Missing/tampered TERA: remove second record or flip a byte; the hardware
+   UI flow requires a valid TERA read and rejects/aborts the NFC read when it
+   is missing/invalid (it does not set `attestation=false` or score ≤ 0.6;
+   that earlier documented path did not exist). Record the error. Core
+   `LetheDeviceV2` alone trusts the signed `attestation` boolean and does not
+   consult TERA; TERA is not bound into the tap transcript.
 6. Tearing/endurance (optional): interrupt write mid-record, observe NDEF
    validity and recovery; record failures; do not claim atomic tag writes.
 
@@ -288,10 +312,13 @@ writes, tearing and clone-window checks are pending.**
 next check, deterministic); clone-window acceptance (expected 100% within
 window); NFC latency; write failure rate; counter overflow not tested.
 
-**Honesty notes.** TERA detects stale/rolled-back copies at the next check;
-it does not prevent simultaneous clones and does not replace the device key.
-Tag lock bits only prevent rewrites, not cloning. TERA clone window is a
-disclosed limit.
+**Honesty notes.** TERA is device-self-signed (not issuer-signed) and detects
+only **lower** counters relative to locally stored counters at the next
+contact; first contact is TOFU (accepts any/stale counter), equal counters
+are accepted, simultaneous clones at the current counter pass, counters are
+plain SharedPreferences and identity reset clears them; the tag is ordinary
+rewritable NDEF (no lock bits) and physical NTAG215 behaviour is untested.
+It is not clone prevention and does not replace the device key.
 
 ## 7. Two-phone measurement protocol (the two test devices + NTAG215 rings)
 
@@ -424,9 +451,18 @@ DevScreen currently has a v2 file-flight benchmark UI for on-device runs.
 
 ## 12. Execution checklist (ordered)
 
-1. **Done:** archive H1a/H1b/H1c results (85/85 JVM, 39/39 emulator
-   instrumentation, 33/33 Python, 14/14 vectors, vector SHA-256
-   `4e109aa6…c053ea`, lint 0 errors/13 warnings, APK hashes) with commit hash.
+**Audit update (2027-01-01):** baseline H1a/H1b/H1c evidence exists, but **no
+hardware measurements, performance measurements, baselines or user study have
+been collected**. Audit remediation code/tests may change counts/hashes; sync
+from `STATUS.md`/`TESTING.md`. See `AUDIT_SUMMARY_V2.md` for what the audits
+found (AOTBC heuristic/spoofable, TERA TOFU/equal counters, CoRDe procedural,
+issuer public test key, plaintext cache, etc.). Do not present this plan as
+completed evaluation.
+
+1. **Baseline done:** archive H1a/H1b/H1c results (85/85 JVM, 39/39 emulator
+   instrumentation pre-R1, 33/33 Python, 14/14 vectors, vector SHA-256
+   `4e109aa6…c053ea`, lint 0 errors/13 warnings, APK hashes) with commit hash;
+   post-audit remediation counts/hashes in STATUS/TESTING.
 2. **Done:** integration fixes from `REVIEW_V2_FINAL.md` (policy digest
    recompute, mandatory AOTBC, sender pin, TERA two-record NFC code, CoRDe
    wiring/single decoy/fail-closed, release factory gate, v2 vault erasure
@@ -434,8 +470,14 @@ DevScreen currently has a v2 file-flight benchmark UI for on-device runs.
 3. Run offline JVM benchmarks on a laptop/desktop; record JDK/CPU.
 4. Run the two-phone plan on the two test phones and NTAG215 tags; save raw CSV/JSON +
    logcat + README (NFC/TERA/AOTBC/Wi-Fi Direct/CoRDe/time-lock).
-5. Run H2 relay experiment with measured AOTBC; otherwise mark H2 as future
-   work and do not claim it.
+5. Run H2 relay experiment only as telemetry (sender-reported AOTBC cannot
+   establish relay resistance); otherwise mark H2 as future work and do not
+   claim it. Redesigning AOTBC around receiver-side/authenticated proximity
+   evidence would be a new design, not current code.
 6. Run Tamarin when available and archive results; until then mark formal
-   verification as not performed / draft only.
-7. Summarise in the paper with the claim ledger wording.
+   verification as not performed / draft only. Note no game-based security
+   definitions/reductions exist yet.
+7. Only after hardware evaluation, baselines/performance measurements, a
+   real formal model/proofs and a CoRDe user study would a research-paper
+   claim be defensible; otherwise target an engineering/systematisation
+   report per `PAPER_NOTES_V2.md` §10.

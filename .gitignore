@@ -8,7 +8,10 @@ run/
 *.tmp
 keyslot*
 .nfc_field/
-lethe/issuer.key
+# lethe/issuer.key is a committed, NON-PRODUCTION test issuer fixture
+# (documented in lethe/ring.py); it is intentionally tracked so a fresh
+# checkout runs the Python reference tests. Never use it for real rings.
+!lethe/issuer.key
 
 # Keep the Kotlin KeySlot source tracked (root runtime-slot ignore rule is case-insensitive on Windows)
 !android/app/src/main/java/com/projectlethe/app/core/KeySlot.kt

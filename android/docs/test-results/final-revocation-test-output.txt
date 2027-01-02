@@ -1,0 +1,132 @@
+ok - init succeeds
+ok - init writes key+pub
+ok - issuer pub is 32 bytes
+ok - pub prints issuer public key
+ok - init refuses overwrite without --force
+ok - init --force rotates key
+ok - request succeeds
+ok - request fields
+ok - provision succeeds
+ok - provision ring 128 bytes
+ok - provision base64 matches hex
+ok - provision file matches hex
+ok - provision binds recovery hash
+ok - verify valid ring
+ok - verify rejects tampered ring
+ok - verify accepts NTAG215 padded ring
+ok - provision deterministic
+ok - revoke epoch 1 succeeds
+ok - revocation transport schema
+ok - revocation constants
+ok - revocation entry fields
+ok - signature format
+ok - independent Ed25519 preimage verification
+ok - canonical JSON has no whitespace
+ok - canonical unsigned keys sorted
+ok - canonical entry keys sorted
+ok - verify-revocations valid
+ok - show-revocations lists entries
+ok - module parse+verify
+ok - list_hash deterministic sha256
+ok - parse bytes
+ok - parse map
+ok - reject tampered entry
+ok - reject tampered revoked_at
+ok - reject tampered issued_at
+ok - reject tampered epoch signature
+ok - reject tampered signature
+ok - CLI verify rejects tampered signature
+ok - reject issuer pub mismatch
+ok - CLI verify rejects wrong pinned issuer
+ok - reject embedded issuer swap
+ok - reject wrong version
+ok - reject bool version
+ok - reject wrong type
+ok - reject epoch 0
+ok - reject float epoch
+ok - reject bool epoch
+ok - reject negative issued_at
+ok - reject malformed issuer hex (uppercase)
+ok - reject malformed issuer hex (short)
+ok - reject malformed owner hex
+ok - reject malformed device hex
+ok - reject invalid reason
+ok - reject bad signature prefix
+ok - reject uppercase signature hex
+ok - reject extra top-level key
+ok - reject missing top-level key
+ok - reject extra entry key
+ok - reject duplicate entry (same device)
+ok - reject duplicate device_pub different owner
+ok - reject unsorted entries
+ok - reject duplicate JSON key
+ok - reject invalid JSON
+ok - reject non-object JSON
+ok - reject NaN constant
+ok - CLI verify rejects wrong version
+ok - CLI rejects equal epoch vs previous
+ok - CLI rejects lower epoch vs previous
+ok - append_revocation rejects non-monotonic explicit epoch
+ok - parse(previous=) rejects same epoch
+ok - CLI append auto epoch prev+1
+ok - merged list epoch 2 with 2 sorted entries
+ok - merged list retains rev1 entry
+ok - merged list adds dev_b compromised
+ok - parse(previous=rev1) accepts rev2
+ok - parse(previous=rev2) rejects rollback rev1
+ok - CLI revoke --ring-file derives owner/device
+ok - re-revoke advances epoch and keeps entry idempotent
+ok - explicit reason update keeps earliest revoked_at
+ok - CLI revoke requires owner-id without ring-file
+ok - CLI revoke rejects mismatched ring-file device
+ok - CLI revoke rejects --in signed by other issuer
+ok - owner conflict on re-revoke rejected
+ok - merge_revocations auto epoch + sign
+ok - check_update newer
+ok - check_update identical
+ok - check_update rollback
+ok - check_update fork same epoch different list
+ok - is_revoked(ring) true for revoked device
+ok - is_revoked(device_pub) true
+ok - is_revoked(owner_id) true (owner-only query)
+ok - is_owner_revoked true
+ok - is_revoked false for unlisted device
+ok - same owner different device not revoked by ring check
+ok - is_revoked requires an argument
+ok - recover succeeds
+ok - recover output fields
+ok - recover ring file 256 hex chars
+ok - recover base64 matches
+ok - new ring verifies under issuer
+ok - new ring binds same owner + new device + same recovery hash
+ok - recover does not leak recovery code
+ok - recover output has no recovery code
+ok - recovery revocation list valid
+ok - recovery revocation entry covers old device reason recovered
+ok - old ring revoked by recovery list, new ring not revoked
+ok - recovery list owner-only query true
+ok - recover JSON embeds matching revocations map
+ok - recover deterministic regeneration byte-identical
+ok - recover accepts --old-ring hex and no --revoke-old
+ok - recover --in auto epoch prev+1
+ok - recover revocation monotonic epoch 2
+ok - recover rejects non-monotonic --epoch
+ok - wrong recovery code rejected
+ok - empty recovery code rejected
+ok - recover_ring raises RecoveryCodeError on wrong code
+ok - recover_ring raises RecoveryCodeError on empty code
+ok - tampered old ring owner rejected
+ok - tampered old ring signature rejected
+ok - truncated old ring rejected
+ok - old ring under different issuer key rejected
+ok - recover_ring rejects same new device pub
+ok - recover_ring rejects different owner_id
+ok - CLI recover rejects different owner-id
+ok - recover --revocations-out without --revoke-old rejected
+ok - recover accepts padded 504-byte old ring
+ok - recover_ring API matches CLI bytes
+ok - build_revocation_list deterministic
+ok - build_revocation_list sorts entries deterministically
+ok - canonical_json matches reference_v2.python_json
+
+130 passed, 0 failed

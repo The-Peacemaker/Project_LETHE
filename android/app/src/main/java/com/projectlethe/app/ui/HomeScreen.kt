@@ -124,7 +124,7 @@ fun HomeScreen(
                         listOf(
                             "Identity" to "Ed25519 device identity",
                             "Ring + TERA" to "128 B ring + signed counter",
-                            "AOTBC" to "measured tap + motion",
+                            "AOTBC" to "tap telemetry + range gates",
                             "Tap1" to "signed v2 transcript",
                             "Mutual auth" to "challenge–response v2",
                             "Session key" to "X25519 → HKDF v2",
@@ -188,7 +188,7 @@ fun HomeScreen(
                 SectionLabel("Read this first")
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "A research prototype on the LETHE v2 protocol, not a product and not formally verified. The only product flow is a real two-phone transfer: each phone pins the other phone's NTAG215 ring + TERA record over NFC and measures AOTBC from the tap; signed v2 taps, the signed PCCP v2 envelope and FSKE/AES-256-GCM frames cross a real Wi-Fi Direct or manual-IP TCP link. There is no single-phone simulation and no ring-paste fallback. Debug builds are factory-enabled with the documented test issuer seed; release builds are verifier-only. TERA detects stale/replayed tag copies but not a simultaneous clone; CoRDe is a duress PIN + pre-designated decoy, not undetectable if the real PIN is coerced. Device compromise, relay/distance attacks, side channels and physical NAND sanitisation are out of scope.",
+                    "A research prototype on the LETHE protocol, not a product and not formally verified. The only product flow is a real two-phone transfer: each phone pins the other phone's NTAG215 ring + TERA record over NFC (checked against the signed revocation list) and records device-reported AOTBC telemetry from the tap; valid scores below 0.70 require a signed extra verification round with a second NFC tap, while hard-gate failures reject immediately. Each signed tap carries a signed per-tap TERA proof; signed taps, the signed PCCP envelope and FSKE-ratchet/AES-256-GCM frames cross a real Wi-Fi Direct or manual-IP TCP link. There is no single-phone simulation and no peer ring-paste fallback. Debug builds are factory-enabled with the documented test issuer seed; release builds are verifier-only, require a hardware-backed Keystore identity (API 33+ TEE/StrongBox Ed25519) and a real biometric/device-credential prompt before signing, and pin the release issuer public key with no private seed compiled in. Revocation is enforced only by verifiers holding the current signed list; recovery uses the offline provisioning authority. TERA detects stale/replayed tag copies at the next local check but not a simultaneous clone; the optional vault lock uses two PINs and a reserved package, is not undetectable if the primary PIN is coerced, and auto-opens the reserved package after confirmed key destruction on the secondary PIN. Device compromise, relay/distance attacks, side channels and physical NAND sanitisation are out of scope.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted,
                     lineHeight = 19.sp

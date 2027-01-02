@@ -1,5 +1,8 @@
 # LETHE Android — final platform review
 
+
+> **Provenance note (2027-01-01):** this historical review was an internal AI-assisted review by a delegated subagent using the same provider/model family as the implementation (`tokenharbor/deepseek-v4.1-flash-1214`), not an independent human/third-party audit. Earlier "independent" wording was corrected. See `AGENT_LOG.md` and `AUDIT_SUMMARY_V2.md`.
+
 **Review target:** commit `d0d1e75` (`fix(android): close follow-up review residuals (H5/R1, M-A, M-B)`), delta on `bfb188b`. Prior reviews: [PLATFORM_REVIEW.md](PLATFORM_REVIEW.md) and [PLATFORM_REVIEW_FOLLOWUP.md](PLATFORM_REVIEW_FOLLOWUP.md).
 
 **Method.** Static diff review of `bfb188b..d0d1e75` and the resulting code. I did not modify app code and did not run instrumentation tests. The lead reports **JVM 4/4 test methods** and **instrumentation 15/15 test methods** after this commit; cited as lead-reported. The new tests were inspected.

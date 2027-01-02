@@ -146,11 +146,20 @@ data class EnvelopeV2(
     val policy: PolicyV2,
     val policies: List<PolicyV2> = emptyList(),
     val signature: String? = null,
-    val version: Int = V2.PROTOCOL_VERSION
+    val version: Int = V2.PROTOCOL_VERSION,
+    /**
+     * Optional signed key-schedule tag. Absent (null) for legacy v2
+     * envelopes, whose canonical bytes are therefore unchanged; present and
+     * signed when the package uses the v3 ratchet ("fske_ratchet_v3").
+     */
+    val schedule: String? = null
 ) {
     init {
         if (version != V2.PROTOCOL_VERSION) {
             throw LetheException.PolicyError("unsupported envelope version: $version")
+        }
+        if (!V3.isSupportedSchedule(schedule)) {
+            throw LetheException.PolicyError("unsupported envelope schedule: $schedule")
         }
         if (senderPub.size != V2.KEY_BYTES) {
             throw LetheException.PolicyError("sender_pub must be 32 bytes")
@@ -181,19 +190,25 @@ data class EnvelopeV2(
         }
     }
 
-    fun unsignedMap(): Map<String, Any?> = linkedMapOf(
-        "version" to V2.PROTOCOL_VERSION,
-        "filename" to filename,
-        "sender_pub" to senderPub.toHex(),
-        "session_id" to sessionId.toHex(),
-        "policy_digest" to policyDigest.toHex(),
-        "integrity_hash" to integrityHash,
-        "manifest_mac" to manifestMac,
-        "ciphertext_size" to ciphertextSize,
-        "chunk_count" to chunkCount,
-        "policy" to policy.asMap(),
-        "policies" to policies.map { it.asMap() }
-    )
+    fun unsignedMap(): Map<String, Any?> {
+        val out = linkedMapOf<String, Any?>(
+            "version" to V2.PROTOCOL_VERSION,
+            "filename" to filename,
+            "sender_pub" to senderPub.toHex(),
+            "session_id" to sessionId.toHex(),
+            "policy_digest" to policyDigest.toHex(),
+            "integrity_hash" to integrityHash,
+            "manifest_mac" to manifestMac,
+            "ciphertext_size" to ciphertextSize,
+            "chunk_count" to chunkCount,
+            "policy" to policy.asMap(),
+            "policies" to policies.map { it.asMap() }
+        )
+        // Legacy v2 envelopes carry no schedule field at all, keeping their
+        // canonical bytes/signatures byte-identical to the v2 vectors.
+        if (schedule != null) out["schedule"] = schedule
+        return out
+    }
 
     fun canonSigned(): ByteArray = V2.concat(
         V2.PCCP_BYTES,
@@ -274,13 +289,23 @@ data class EnvelopeV2(
         if (ciphertextDigest.size != 32) return false
         if (ciphertextSize != this.ciphertextSize || chunkCount != this.chunkCount) return false
         return try {
-            val expected = TransferV2.manifestMac(
-                manifestKey = manifestKey,
-                sessionId = sessionId,
-                ciphertextSize = ciphertextSize,
-                chunkCount = chunkCount,
-                ciphertextDigest = ciphertextDigest
-            ).toHex()
+            val expected = if (schedule == V3.SCHEDULE_RATCHET) {
+                TransferV3.manifestMac(
+                    manifestKey = manifestKey,
+                    sessionId = sessionId,
+                    ciphertextSize = ciphertextSize,
+                    chunkCount = chunkCount,
+                    ciphertextDigest = ciphertextDigest
+                ).toHex()
+            } else {
+                TransferV2.manifestMac(
+                    manifestKey = manifestKey,
+                    sessionId = sessionId,
+                    ciphertextSize = ciphertextSize,
+                    chunkCount = chunkCount,
+                    ciphertextDigest = ciphertextDigest
+                ).toHex()
+            }
             constantTimeEquals(
                 expected.toByteArray(StandardCharsets.US_ASCII),
                 manifestMac.toByteArray(StandardCharsets.US_ASCII)
@@ -328,8 +353,12 @@ object PccpV2 {
         ciphertextSize: Long,
         chunkCount: Int,
         manifestMac: String,
-        policies: List<PolicyV2> = emptyList()
+        policies: List<PolicyV2> = emptyList(),
+        schedule: String? = null
     ): EnvelopeV2 {
+        if (!V3.isSupportedSchedule(schedule)) {
+            throw LetheException.PolicyError("unsupported key schedule: $schedule")
+        }
         if (sender.publicKey.size != V2.KEY_BYTES) {
             throw LetheException.PolicyError("sender public key must be 32 bytes")
         }
@@ -359,7 +388,8 @@ object PccpV2 {
             chunkCount = chunkCount,
             policy = policy,
             policies = policies.toList(),
-            signature = null
+            signature = null,
+            schedule = schedule
         )
         val signature = try {
             sender.sign(unsigned.canonSigned())
@@ -381,7 +411,8 @@ object PccpV2 {
         ciphertextDigest: ByteArray,
         ciphertextSize: Long,
         chunkCount: Int,
-        manifestMac: String
+        manifestMac: String,
+        schedule: String? = null
     ): EnvelopeV2 = seal(
         filename = filename,
         policy = policy,
@@ -391,7 +422,8 @@ object PccpV2 {
         ciphertextSize = ciphertextSize,
         chunkCount = chunkCount,
         manifestMac = manifestMac,
-        policies = policyList
+        policies = policyList,
+        schedule = schedule
     )
 
     fun fromJson(json: String): EnvelopeV2 {
@@ -453,6 +485,17 @@ object PccpV2 {
         if (!Regex("^ed25519:[0-9a-f]{128}$").matches(signature)) {
             throw LetheException.PolicyError("signature malformed")
         }
+        val schedule: String? = if (obj.has("schedule")) {
+            val raw = obj.opt("schedule")
+            val parsed = raw as? String
+                ?: throw LetheException.PolicyError("schedule must be a string when present")
+            if (!V3.isSupportedSchedule(parsed) || parsed == null) {
+                throw LetheException.PolicyError("unsupported envelope schedule: $parsed")
+            }
+            parsed
+        } else {
+            null
+        }
         return EnvelopeV2(
             filename = filename,
             senderPub = senderPub,
@@ -465,7 +508,8 @@ object PccpV2 {
             policy = policy,
             policies = policies,
             signature = signature,
-            version = version
+            version = version,
+            schedule = schedule
         )
     }
 

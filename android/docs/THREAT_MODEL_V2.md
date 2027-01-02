@@ -1,14 +1,29 @@
+> **Final remediation update (2027-01-02):** the remaining SRS/SDD/Report gaps were implemented in code where technically real after the audit/claims rewrite: v3 FSKE ratchet schedule (`fske_ratchet_v3`, v2 wire/vectors preserved), replay-cache freshness/fail-closed hardening, AOTBC hard gates plus signed weak-tap extra verification round bound into v3 keys, per-tap signed TERA binding with pinned/monotonic peer counters, signed issuer revocation list Kotlin core + Android store/import + offline `revoke`/`recover` CLI, CoRDe reserved-package validation and auto-open after confirmed key destruction, release issuer trust-anchor split (`8fe343fc...9f44`, no release private seed stored), release TEE/StrongBox Ed25519 policy + app-level biometric/device-credential signing gate, `FLAG_SECURE`, and eager plaintext-cache clearing. Final evidence: **146/146 JVM, 63/63 API-34 emulator instrumentation, lint 0 errors, Python v2 33/33, v3 10/10, revocation 130/130**; debug/release APK hashes in [TESTING.md](TESTING.md), authoritative status and remaining limits in [STATUS.md](STATUS.md). Where this document still describes pre-remediation gaps (e.g. no v3 ratchet, no FLAG_SECURE, release pins test issuer key, no recovery flow, decoy not auto-opened), **STATUS.md supersedes it**.
+
 # LETHE v2 — Threat Model and Security Property Definitions
 
 Status: design/analysis document for the **implemented, fully wired v2 Android
-product flow** (app 2.0.0). No property below is formally verified. The
-symbolic model that attempts to discharge the proof obligations exists only as
-a **DRAFT — NOT MACHINE-CHECKED** in `verification/tamarin/lethe_v2.spthy`
-(see `TAMARIN_PLAN_V2.md` and `verification/tamarin/README.md`); no lemma has
-been proved. The computational reading is the standard one for Ed25519,
-X25519, HKDF-SHA256, HMAC-SHA256 and AES-256-GCM. Code references are to
+product flow** (app 2.0.0). **No property below is formally verified. No
+game-based security definitions, reductions, or proofs are formally defined
+in this document or elsewhere in the project.** The properties are informal
+symbolic/procedural obligations only. The symbolic model that attempts to
+discharge some obligations exists only as a **DRAFT — NOT MACHINE-CHECKED** in
+`verification/tamarin/lethe_v2.spthy` (see `TAMARIN_PLAN_V2.md` and
+`verification/tamarin/README.md`); it has not been parsed/run/proved and no
+lemma has been proved (no `output.txt`). The computational reading is the
+standard one for Ed25519, X25519, HKDF-SHA256, HMAC-SHA256 and AES-256-GCM.
+Code references are to
 `app/src/main/java/com/projectlethe/app/core/v2/`, `data/`, `link/RealSessionV2.kt`,
 `ui/`, and `tools/reference_v2.py`.
+
+**Audit corrections (2027-01-01):** see [AUDIT_SUMMARY_V2.md](AUDIT_SUMMARY_V2.md).
+Notably, AOTBC is a sender-reported heuristic with arbitrary weights and
+uncalibrated assumptions (receivers recompute consistency only; spoofable by
+a peer owning its key; not relay/distance bounding); TERA is device-self-signed
+and TOFU on first contact with equal counters accepted (not clone prevention);
+CoRDe is procedural and not undetectable; the pinned issuer key derives from
+the public test seed; "time-lock" is an app-enforced view predicate; erasure
+is key destruction with a plaintext viewer cache remaining until cleared.
 
 Evidentiary status used here:
 
@@ -34,8 +49,12 @@ Evidentiary status used here:
   Debug builds are factory-enabled with the documented non-production test
   seed (`5e1f…cdef`, pub `95543b1e…e8dd416`); release builds are verifier-only
   (`LETHE_FACTORY_MODE=false`, empty seed) and contain no factory seed in the
-  APK. The cross-language vector fixture issuer (seed `8df43a26…60e2`, pub
-  `98e5a656…c8642`) is a separate test-only key embedded only in vectors.
+  APK. **Audit caveat:** the pinned `ipk` derives from that public documented
+  test seed, so anyone can mint rings the POC accepts; the issuer seal is not
+  an admission trust anchor. Release assets contain separate public v1/v2
+  vector-fixture test seeds (v2 seed `8df43a26…60e2`, pub
+  `98e5a656…c8642`; plus v1 fixture seeds), all unpinned. No HSM/offline
+  custody/production rotation is implemented.
 - **Device A (sender) / B (receiver).** Each has an Ed25519 identity keypair
   `(sk_A, pk_A)`, `(sk_B, pk_B)` and a 128-byte ring
   `ring_A = owner_A ‖ pk_A ‖ H(recovery_A)[:16] ‖ Sig_isk(owner_A ‖ pk_A ‖
@@ -78,8 +97,13 @@ has not been run.
   PRF/dual-PRF with the session id as public salt; HMAC-SHA256 EUF; AES-256-GCM
   INT-CTXT and IND-CPA with per-chunk unique keys and nonces; SHA-256
   collision/preimage resistance for digests and filename/ring hashes.
-- Deterministic nonces (`chunkNonce`) and deterministic FSKE (`chunkKey`) are
-  safe under the per-chunk key uniqueness argument (see `SECURITY_V2.md` §9).
+- Deterministic nonces (`chunkNonce`) and deterministic per-chunk HKDF
+  subkeys (`chunkKey`; wire domain `LETHE:v2:FSKE`) are safe only under the
+  per-chunk key uniqueness argument (see `SECURITY_V2.md` §9). **They are not
+  forward-secret:** there is no ratchet, and `masterKey` is persisted wrapped
+  in the KeySlot until erasure; compromise of `masterKey` (or the KeySlot +
+  wrapping key) derives all chunk keys. X25519 gives only ordinary ephemeral
+  session-key secrecy against long-term identity-key compromise.
 - Canonical JSON (`CanonicalJsonV2` in `V2.kt`, `python_json` in
   `reference_v2.py`) must be injective on the signed structures; the
   cross-language vectors are the evidence, not a proof.
@@ -188,14 +212,20 @@ as an injective function and models the recomputation obligation (P4).
 
 ### P4 — Policy authorization
 
-**Definition.** If a receiver opens a package and returns plaintext to a
-viewer with label `v` and device key `pk_v`, then the sender signed an
-envelope containing a policy set in which `selectPolicy` selects a policy
-`π` such that `π.max_views ≥ 1`, `now ≥ π.not_before` (if set),
-`now ≤ π.expires_at` (if set), `π.destruction = cryptographic_erasure`, and
-`π.recipient_pub = pk_v` or (`π.recipient_pub = "*"` and `π.recipient = v`
-or `"*"`); and the ciphertext was sealed under the session bound to that
-envelope.
+**Definition (informal obligation; not a formally defined game).** If a
+receiver opens a package and returns plaintext to a viewer with label `v` and
+device key `pk_v`, then the sender signed an envelope containing a policy set
+in which `selectPolicy` selects a policy `π` such that `π.max_views ≥ 1`,
+`now ≥ π.not_before` (if set), `now ≤ π.expires_at` (if set),
+`π.destruction = cryptographic_erasure`, and `π.recipient_pub = pk_v` or
+(`π.recipient_pub = "*"` and `π.recipient = v` or `"*"`); and the ciphertext
+was sealed under the session bound to that envelope. `"*"` with a concrete
+label is **label-only** (labels are user-renamable and unauthenticated);
+`not_before`/`expires_at` are app-enforced wall-clock predicates (not
+cryptographic time-lock; the receiver holds the wrapped `masterKey` in its
+KeySlot before `not_before`); the two-phone primary policy is bound to the
+pinned peer key, while additional recipient policies are selected only in
+core/vault tests.
 
 **Mechanisms.** PCCP signature over canonical unsigned map with domain
 `LETHE:PCCP:v2` (`EnvelopeV2.canonSigned`); `PccpV2.enforcePolicy` recomputes
@@ -277,18 +307,30 @@ corruption event. `Erasure_ViewBound`: at most `max_views` opens per package.
 `NoPartialPlaintext`: failed verification leaves no accepted plaintext
 (`openFile` deletes temp; model as observable output only on success).
 
-**Caveat.** This is a *cooperating runtime* property. It does not cover a
-receiver that keeps a copy, JVM/GC copies, crash dumps, or NAND remnants.
-"Zero/unlink" is not physical sanitisation. KeySlot objects loaded on
-non-final views may retain copies until GC; wiping is best-effort.
+**Caveat.** This is a *cooperating runtime* property about the **key**, not
+plaintext erasure. The decrypted viewer copy remains in `cache/opened/...`
+until cleared (process start, lock/duress, delete, Settings); it does not
+cover a receiver that keeps a copy, external viewer copies/screenshots,
+JVM/GC copies, crash dumps, or NAND remnants. "Zero/unlink" is a 64-byte
+prefix overwrite plus unlink, not physical sanitisation; no NIST SP 800-88
+claim. KeySlot objects loaded on non-final views may retain copies until GC;
+wiping is best-effort.
 
 ### P7 — TERA monotonicity
 
-**Definition.** For an honest device `A` and its tag, the signed TERA counter
-strictly increases across owner self-attestations; a peer that has seen
-counter `c` for `ring_A` rejects any later tag presentation with counter
-`< c`. A tag missing or failing TERA verification yields `attestation=false`
-in the hardware flow and AOTBC score ≤ 0.6 < 0.7.
+**Definition.** For an honest device `A` and its tag, the device-signed TERA
+counter strictly increases across owner self-attestations; a peer that has
+seen counter `c` for `ring_A` rejects any later tag presentation with counter
+`< c`. **Caveats:** TERA is device-self-signed, not issuer-signed; first
+contact is TOFU (accepts any counter, including 0 or a stale copy); equal
+counters are accepted (strict `<`), so a copied tag at the current counter
+passes; a simultaneous clone at the current counter is undetectable; counters
+are stored in plain SharedPreferences and identity reset clears them (unless
+code remediation narrows this); tags are rewritable ordinary NDEF. In the
+hardware UI a tag with missing/invalid TERA is rejected at the NFC read
+(the read throws/aborts); it does not construct an `attestation=false` path.
+Core `HandshakeV2.audit` trusts the signed `attestation` boolean and does not
+consult TERA; TERA is not bound into the tap transcript.
 
 **Mechanisms.** `TeraV2.createRecord`, `parseAndVerify` (version, owner,
 `ringHash16`, Ed25519 over `"LETHE:TERA:v2" ‖ 0x00 ‖ payload`),
@@ -302,20 +344,24 @@ Physical NTAG215 behaviour is pending.
 **Obligations.** `TERA_StrictIncrease` (honest self-attest increments),
 `TERA_NoRollback` (peer pin rejects lower counter), `TERA_Binding` (record
 verifies only for the ring whose hash/owner it carries),
-`TERA_Missing_Caps_AOTBC`. **Not claimed:** clone prevention within the
-window before the next increment; rollback of both tag and app-private
-counter store (device compromise).
+`TERA_Missing_Rejects_Read` (UI read fails on missing/invalid TERA; not a
+core AOTBC cap obligation). **Not claimed:** clone prevention within the
+window before the next increment; equal-counter clone rejection; first-contact
+authenticity; issuer attestation of the counter; rollback of both tag and
+app-private counter store (device compromise); hardware tag behaviour.
 
 ### P8 — CoRDe duress indistinguishability
 
-**Definition (informal, procedural).** Under the coercion model where the
-attacker observes the UI outcome and the PIN entered, but not the device's
-internal state, a DURESS PIN produces a view indistinguishable from a normal
-unlock of the decoy vault: real KeySlots are destroyed, the decoy package
-opens, no real key or real plaintext is revealed. A REAL PIN opens the real
-vault. A wrong PIN yields NONE. `CoRDe.createState` rejects equal/empty PINs
-and requires a non-blank decoy id; `classify` evaluates both PBKDF2 verifiers
-unconditionally and prefers DURESS over REAL.
+**Definition (informal, procedural; no game is formally defined).** Under
+the coercion model where the attacker observes the UI outcome and the PIN
+entered, but not the device's internal state, a DURESS PIN is intended to
+produce a view indistinguishable from a normal unlock of the decoy vault:
+real KeySlots are destroyed, the UI is filtered to only the designated decoy
+(it does not auto-open/decrypt it), no real key or real plaintext is revealed.
+A REAL PIN opens the real vault. A wrong PIN yields NONE. `CoRDe.createState`
+rejects equal/empty PINs (no minimum length at audit unless code remediation
+landed — see STATUS) and requires a non-blank decoy id; `classify` evaluates
+both PBKDF2 verifiers unconditionally and prefers DURESS over REAL.
 
 **Obligations (symbolic).** `CoRDe_Classify_Sound` (PIN class matches the
 verifier), `CoRDe_Duress_Destroys_Real` (DURESS ⇒ real slots destroyed before
@@ -340,14 +386,24 @@ fail-closed, single-decoy invariant, failed-duress retry and decoy survival
 scan hits=[]). This is **Implemented/Checked** at emulator/logic level; a
 physical-phone coercion/usability study has not been done.
 
-**Caveat.** Indistinguishability is not cryptographic zero-knowledge; it is a
-procedural/UI property with the honest limit that a coerced user who enters
-the real PIN yields the real vault, that a coercer who inspects storage sees
-that real KeySlots were destroyed, and that the UI is a research prototype.
+**Caveat (audit).** Indistinguishability is not cryptographic zero-knowledge
+and is **not achieved strictly**: it is a procedural/UI property. A coerced
+user who enters the real PIN yields the real vault; a coercer inspecting
+storage sees destroyed KeySlots; static app copy and the claim ledger mention
+CoRDe/duress/decoy; the audit log records cleanup/setup metadata reachable via
+Dev; Home leaked package metadata while locked and Dev/Transfer were not
+gated at audit; the disable-lock error distinguishes duress; decoy exemption
+relies on unsigned `meta.id` (local tamper outside model); duress deletion is
+non-atomic; no coercion usability study. Code-fix/test status is in
+STATUS/TESTING.
 
 ## 4. Proof obligations, assumptions and trust
 
-| # | Obligation | Assumptions | Planned lemma (see `TAMARIN_PLAN_V2.md`) |
+**Status: none of these obligations is proved; no game-based definitions or
+reductions are formally defined; the Tamarin draft has not been run.** The
+table lists intended obligations and assumptions only.
+
+| # | Obligation (unproved) | Assumptions | Planned lemma (see `TAMARIN_PLAN_V2.md`) |
 |---|---|---|---|
 | O1 | Tap1/Tap2 agreement (injective) | EUF-CMA Ed25519; canonical encoding injective; rings issuer-valid | `executable`, `agreement_A`, `agreement_B` |
 | O2 | Key secrecy (master/manifest/receipt/chunk) | X25519 CDH + zero checks; HKDF PRF; distinct info | `secrecy_master`, `secrecy_manifest`, `secrecy_receipt`, `secrecy_chunk` |
@@ -396,7 +452,7 @@ archived in `docs/test-results/TEST-smarterphone-test(AVD) - 14-_app-.xml`
 | attack14 | `tamperedAadContextRejected` | AAD binds session/pubs/policy/filename/index/total | P3 |
 | attack15 | `reorderedChunksRejected` | Nonce = `chunkNonce(sid, index)`; index in AAD | P3 |
 | attack16 | `truncatedAndTrailingBytesRejected` | Exact frame count; trailing bytes reject; length rules | P3 |
-| attack17 | `wrongChunkKeyAndTamperedBodyRejected` | FSKE per-index key + GCM tag | P3 |
+| attack17 | `wrongChunkKeyAndTamperedBodyRejected` | Per-chunk HKDF subkey (domain `FSKE`) + GCM tag | P3 |
 | attack18 | `manifestMacForgeryRejected` | HMAC manifest with `manifestKey` | P3 |
 | attack19 | `receiptMacForgeryRejected` | HMAC receipt with `receiptKey` | P3 |
 | attack20 | `policyEditBreaksSignature` | PCCP Ed25519 signature | P4 |
@@ -440,13 +496,18 @@ erasure, deletion), v2 two-phone loopback over real sockets (1). `DataV2Test`
 (7) covers build-config/issuer split, ring validation, variance computation.
 
 **Not covered by the battery (and therefore not claimed):** physical
-hardware validation of measured AOTBC separation/relay, accelerometer
-authenticity, TERA simultaneous clone, NTAG215 two-record hardware behaviour,
-Wi-Fi Direct group formation; Keystore key deletion irreversibility outside
-emulator; clock rollback; memory-dump resistance; side channels; DoS;
-downgrade via installing a v1 build; UI coercion indistinguishability study;
-production issuer custody; physical flash sanitisation; post-quantum
-security. The Tamarin draft has not been machine-checked.
+hardware validation of AOTBC separation/relay, accelerometer authenticity,
+TERA simultaneous clone, NTAG215 two-record hardware behaviour, Wi-Fi Direct
+group formation; Keystore key deletion irreversibility outside emulator;
+clock rollback; memory-dump resistance; side channels; DoS; downgrade via
+installing a v1 build; UI coercion indistinguishability study; production
+issuer custody; physical flash sanitisation; post-quantum security. The
+adversarial audits additionally showed that the battery does **not** test:
+fabricated high AOTBC accepted, AOTBC formula one-component-bad passes, TERA
+first-contact/equal-counter clone accepted, CoRDe 1-character PINs accepted,
+Home/restart/Dev-log indistinguishability, plaintext cache after final view,
+or time-lock decrypt with master key; and that the issuer trust anchor is
+void (public test seed). The Tamarin draft has not been machine-checked.
 
 ## 6. Explicit out-of-scope list (repeat for reviewers)
 
@@ -477,8 +538,8 @@ security. The Tamarin draft has not been machine-checked.
 ## 7. Relationship to the v1 model
 
 v1 (`docs/SECURITY.md`) had no domain separation, empty AAD, unkeyed
-manifest, random nonces, no per-chunk keys, no TERA/CoRDe/FSKE, and
-caller-supplied AOTBC. The v1 threat model remains valid for the historical
+manifest, random nonces, no per-chunk keys, no TERA/CoRDe/per-chunk schedule,
+and caller-supplied AOTBC. The v1 threat model remains valid for the historical
 v1 code/tests retained for regression; this document supersedes it for the
 product. The product UI, `NfcRing.kt` (two NDEF records), `VaultStoreV2`,
 `RealSessionV2`, `CoRDeStore`, `TeraStore` and `PocIssuer` now run v2; v1

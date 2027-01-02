@@ -5,6 +5,10 @@
     <!-- NFC: used to read/write the 128-byte ring identity. Optional so the
          app still installs on devices without NFC. -->
     <uses-permission android:name="android.permission.NFC" />
+    <!-- Biometric-gated signing (D-BIO): requires a strong biometric or device
+         credential before identity signing in release builds. Optional hardware:
+         the app still installs on devices without biometrics (fails closed). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Local peer-to-peer link for the real two-phone flow. INTERNET is
          required for TCP sockets even though LETHE never uses the internet. -->
     <uses-permission android:name="android.permission.INTERNET" />

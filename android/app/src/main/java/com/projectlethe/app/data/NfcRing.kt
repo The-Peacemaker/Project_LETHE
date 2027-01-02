@@ -52,6 +52,18 @@ data class NfcRingRead(
  * lengths, issuer seal verified under [issuerPub], and TERA parsed and
  * verified against the ring. Any validation failure surfaces as IOException.
  */
+/**
+ * Result of a ring write. [formatted] is true when the tag was only
+ * NdefFormatable at discovery and had to be formatted first; Android's Tag
+ * tech list is static for that discovery, so read-back verification must wait
+ * for a fresh tap. [readBackVerified] is true only when the strict read-back
+ * comparison ran and matched on the same already-NDEF tag.
+ */
+data class NfcWriteResult(
+    val formatted: Boolean,
+    val readBackVerified: Boolean
+)
+
 object NfcRing {
     fun isAvailable(context: Context): Boolean =
         (context.getSystemService(Context.NFC_SERVICE) as? NfcManager)?.defaultAdapter != null
@@ -82,7 +94,7 @@ object NfcRing {
      * written (legacy format).
      */
     @Throws(IOException::class)
-    fun write(tag: Tag, ring: Ring, issuerPub: ByteArray, teraPayload: ByteArray? = null) {
+    fun write(tag: Tag, ring: Ring, issuerPub: ByteArray, teraPayload: ByteArray? = null): NfcWriteResult {
         if (!ring.verify(issuerPub)) throw IOException("Refusing to write a ring with an invalid issuer seal")
         val ringPayload = ring.pack()
         if (ringPayload.size != Ring.PACKED_BYTES) throw IOException("Ring image must be 128 bytes")
@@ -99,13 +111,26 @@ object NfcRing {
         }
         val message = NdefMessage(records.toTypedArray())
 
-        writeMessage(tag, message)
+        val formatted = writeMessage(tag, message)
+        if (formatted) {
+            // The discovered Tag object's tech list is fixed; a tag that was
+            // only NdefFormatable does not gain Ndef in this same object, so
+            // read-back must wait for a fresh tap instead of reporting a
+            // false verification failure.
+            return NfcWriteResult(formatted = true, readBackVerified = false)
+        }
         verifyReadBack(tag, message)
+        return NfcWriteResult(formatted = false, readBackVerified = true)
     }
 
-    /** v2 write requiring a TERA record; validates it before writing and by read-back. */
+    /**
+     * v2 write requiring a TERA record; validates it before writing and, for
+     * already NDEF-formatted tags, strictly verifies by read-back. A newly
+     * formatted tag returns [NfcWriteResult.formatted] = true and asks for a
+     * second tap to verify.
+     */
     @Throws(IOException::class)
-    fun writeV2(tag: Tag, ring: Ring, issuerPub: ByteArray, teraPayload: ByteArray) {
+    fun writeV2(tag: Tag, ring: Ring, issuerPub: ByteArray, teraPayload: ByteArray): NfcWriteResult {
         if (teraPayload.size != TeraV2.recordSize) {
             throw IOException("TERA payload must be exactly ${TeraV2.recordSize} bytes (found ${teraPayload.size})")
         }
@@ -115,7 +140,7 @@ object NfcRing {
         } catch (e: Exception) {
             throw IOException("Refusing to write an invalid TERA record: ${e.message}", e)
         }
-        write(tag, ring, issuerPub, teraPayload)
+        return write(tag, ring, issuerPub, teraPayload)
     }
 
     private fun readRawMessage(tag: Tag): NdefMessage {
@@ -172,7 +197,8 @@ object NfcRing {
         return NfcRingRead(ring, parsed, teraPayload.copyOf())
     }
 
-    private fun writeMessage(tag: Tag, message: NdefMessage) {
+    /** Returns true when the tag had to be formatted from NdefFormatable. */
+    private fun writeMessage(tag: Tag, message: NdefMessage): Boolean {
         val ndef = Ndef.get(tag)
         if (ndef != null) {
             try {
@@ -193,6 +219,7 @@ object NfcRing {
                 } catch (_: Exception) {
                 }
             }
+            return false
         } else {
             val formatable = NdefFormatable.get(tag)
                 ?: throw IOException("Tag is neither NDEF-formatted nor NDEF-formattable")
@@ -209,6 +236,7 @@ object NfcRing {
                 } catch (_: Exception) {
                 }
             }
+            return true
         }
     }
 

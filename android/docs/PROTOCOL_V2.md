@@ -1,3 +1,5 @@
+> **Final remediation update (2027-01-02):** the remaining SRS/SDD/Report gaps were implemented in code where technically real after the audit/claims rewrite: v3 FSKE ratchet schedule (`fske_ratchet_v3`, v2 wire/vectors preserved), replay-cache freshness/fail-closed hardening, AOTBC hard gates plus signed weak-tap extra verification round bound into v3 keys, per-tap signed TERA binding with pinned/monotonic peer counters, signed issuer revocation list Kotlin core + Android store/import + offline `revoke`/`recover` CLI, CoRDe reserved-package validation and auto-open after confirmed key destruction, release issuer trust-anchor split (`8fe343fc...9f44`, no release private seed stored), release TEE/StrongBox Ed25519 policy + app-level biometric/device-credential signing gate, `FLAG_SECURE`, and eager plaintext-cache clearing. Final evidence: **146/146 JVM, 63/63 API-34 emulator instrumentation, lint 0 errors, Python v2 33/33, v3 10/10, revocation 130/130**; debug/release APK hashes in [TESTING.md](TESTING.md), authoritative status and remaining limits in [STATUS.md](STATUS.md). Where this document still describes pre-remediation gaps (e.g. no v3 ratchet, no FLAG_SECURE, release pins test issuer key, no recovery flow, decoy not auto-opened), **STATUS.md supersedes it**.
+
 # LETHE v2 — Normative Protocol Specification
 
 Status: **normative implementation target** for the Android app in `android/`.
@@ -54,10 +56,17 @@ never yields the device private key.
   an issuer keypair; `provision` signs a device provisioning request into a
   128-byte ring image. Production generates a fresh issuer keypair offline
   and ships only its public key in the verifier build.
-- Test issuer seed (debug factory only, NOT a production secret):
+- Test issuer seed (debug factory only, NOT a production secret; documented
+  test material, public in the repo/test files):
   `5e1f6b2a9c4d8e7f0a3b1c2d4e5f60718293a4b5c6d7e8f90123456789abcdef`
   public key:
   `95543b1eac77561e58ce8a29290769bcc94342589cdc50acd7de7d733e8dd416`
+- **Trust-anchor caveat (audit):** the pinned issuer public key in both debug
+  and release builds is derived from that public test seed, so anyone can mint
+  rings the POC accepts. The ring issuer seal is **not an admission trust
+  anchor** in this build. No HSM/offline custody/production key rotation is
+  implemented. The release APK omits the factory seed but its assets still
+  contain committed public v1/v2 vector-fixture seeds (separate, unpinned).
 - Cross-language vector fixture issuer (separate test-only key embedded only in
   `lethe_v2_vectors.json`, never in `BuildConfig` and never accepted by the
   pinned verifier issuer): seed
@@ -142,7 +151,7 @@ Tap2 carries `response`. Sender verifies with `tap2.ring.device_pub`,
 `receiver_id = tap2.sender_id`, original `tap1` hash, original challenge,
 `session_hex`.
 
-### 2.2 Admission gate and AOTBC formula (measured)
+### 2.2 Admission heuristic and AOTBC formula (sender-reported, not a security control)
 
 ```
 clamp(x,a,b) = min(max(x,a),b)
@@ -162,6 +171,16 @@ Decode/audit validate `meta.aotbc` types/ranges (finite `tap_ms >= 0`,
 is rejected fail-closed. Audit rejects `trust_score < 0.7` fail-closed
 ("AOTBC fail-closed"). Score is **never** an HKDF input.
 
+**Honest limit (audit):** the four inputs are measured and signed by the
+sender being admitted; the receiver only recomputes the formula consistency
+against those self-reported numbers and never compares them with its own
+measurement. A peer holding its own device key can sign fabricated passing
+values, `attestation` is not bound to TERA in core, and the weights/threshold
+are arbitrary and uncalibrated (one bad component can still pass). This is a
+sender-reported heuristic / telemetry field, **not** a relay-distance or
+physical-tap security control. Core APIs historically defaulted to a
+high-scoring `AOTBC` constant; see STATUS/TESTING for remediation status.
+
 Audit order: issuer seal -> tap device signature -> freshness `abs(now - ts)
 <= 60` -> replay nonce memory (128 FIFO) -> addressing/sender labels ->
 AOTBC gate -> remember nonce. Challenge-response checked in completeHandshake.
@@ -179,20 +198,28 @@ receiptKey  = HKDF-SHA256(ikm=masterKey, salt=sessionId16,
               info=ASCII("LETHE:v2:receipt"), L=32)
 ```
 
-Per-chunk FSKE key (`totalChunks` = number of chunks, `i` = 0-based):
+Per-chunk key derived with the `LETHE:v2:FSKE` domain string (`totalChunks` =
+number of chunks, `i` = 0-based). The wire domain string is unchanged for
+byte compatibility:
 
 ```
 chunkKey_i = HKDF-SHA256(ikm=masterKey, salt=sessionId16,
              info=ASCII("LETHE:v2:FSKE") || BE32(i) || BE32(totalChunks), L=32)
 ```
 
-The sender derives chunk keys in order, wipes each after use; the receiver
-re-derives the chunk key for each index from masterKey (masterKey is wiped
-after the flight). Old subkeys are never retained.
+**Naming correction (audit):** this is a deterministic per-chunk HKDF key
+schedule, **not "Forward-Secure Key Evolution" and not forward-secret**. There
+is no ratchet or key-evolution state. The sender derives chunk keys in order
+and wipes each after use; the receiver re-derives each index from `masterKey`.
+The sender retains `masterKey` through the flight and the receiver stores the
+wrapped `masterKey` in its per-package KeySlot until the package is erased
+(not wiped after the flight). Compromise of `masterKey` (or KeySlot + wrapping
+key) derives every chunk, manifest and receipt key and decrypts the whole
+file. True forward secrecy / a ratchet is future work.
 
 `shared` and all derived keys are wiped after use (best-effort).
 
-## 4. Sealed flight v2 (FSKE + AEAD context + authenticated manifest)
+## 4. Sealed flight v2 (per-chunk HKDF subkeys + AEAD context + authenticated manifest)
 
 Chunk count `totalChunks = ceil(plaintextBytes / 65536)`; empty file => 0
 frames. Frame (v2):
@@ -264,15 +291,24 @@ Policy object (`PolicyV2`):
 ```
 
 - `max_views` integer >= 1.
-- `not_before` integer Unix seconds or null (time-locked decryption: deny if
-  `now < not_before`).
+- `not_before` integer Unix seconds or null (policy-enforced view-time gate:
+  deny if `now < not_before`). This is **not cryptographic time-lock**: the
+  receiver already holds the wrapped `masterKey` in its KeySlot before
+  `not_before`, and a modified client or changed clock bypasses the check.
+  Receipt accepts a future `not_before` and stages the package; the predicate
+  is applied at view time by the cooperating app.
 - `expires_at` integer Unix seconds or null (deny if `now > expires_at`).
 - `recipient` human label; `recipient_pub` is the **cryptographic** recipient
   binding (hex device pubkey) or `"*"` for any holder of the session key.
 - Additional recipient policies (multi-policy) live in `policies` (array of
   the same policy object; may be empty). Enforcement selects the first policy
   whose `recipient_pub` equals the viewer device pubkey hex OR
-  (`recipient_pub == "*"` and label matches or `"*"`).
+  (`recipient_pub == "*"` and label matches or `"*"`). **Caveats:** `"*"` with
+  a concrete label is label-only (labels are user-renamable and not
+  authenticated); additional recipient policies are reachable in core/vault
+  tests but the two-phone product flow binds the primary policy to the pinned
+  peer key, so the receiver selects the primary. Standard signed-metadata +
+  AAD composition, not a novel primitive.
 
 `policySet = {"policy": policy, "policies": policies}`.
 `policyDigest32 = SHA256(ASCII("LETHE:v2:policy") || UTF8(PythonJson(policySet)))`
@@ -325,7 +361,7 @@ Enforcement (`enforcePolicyV2(env, viewerLabel, viewerPub, now, sessionId?)`):
 8. recipient binding error if no matching policy.
 Every access re-verifies. Policy edits break the signature.
 
-## 6. TERA — Tamper-Evident Ring Attestation
+## 6. TERA — device-signed ring-counter record (local rollback evidence)
 
 Second NDEF MIME record on the same NTAG215 ring tag:
 type `application/vnd.lethe.tera`, payload exactly 105 bytes:
@@ -350,32 +386,50 @@ Operations:
   seal, ring/owner/ring_hash binding, signature, and `counter == localCounter`;
   then increment counter, sign new record, write both records back, verify by
   read-back, update local counter. A mismatch (`counter != localCounter`)
-  reports clone/rollback tamper and fails closed.
+  reports rollback/tamper and fails closed.
 - Peer pin read (transfer setup): read both records, verify issuer seal + TERA
   signature; require `counter >= lastSeenCounter(ring)` for this device; first
-  contact records it. A lower counter = rollback/clone rejection.
+  contact (TOFU) accepts any counter and records it. A lower counter is
+  rejected as rollback; **equal counters are accepted** (strict `<` check), so
+  a copied tag at the current counter passes.
 - Reader rejects a tag with a missing/invalid TERA record in the hardware
-  flow (attestation=false -> AOTBC score caps at 0.6, below 0.7).
-- Local counter stored in app-private prefs keyed by ring_hash16.
+  UI flow (the NFC read throws/aborts; it does not construct
+  `attestation=false`). Core `HandshakeV2.audit` trusts the signed
+  `attestation` boolean and does not consult TERA; TERA is not bound into the
+  tap transcript.
+- Local counter stored in app-private plain SharedPreferences keyed by
+  ring_hash16. Identity reset clears the counter store (including peer
+  last-seen counters unless code remediation narrows this).
 
-Honest limit: TERA detects stale/replayed tag copies; it does not prevent a
-simultaneous clone made before the next attestation and does not replace the
-device private key.
+**Honest limits (audit):** TERA is **device-self-signed, not issuer-signed**;
+the tag is ordinary rewritable NDEF (no lock bits); first contact is TOFU;
+equal counters and simultaneous clones at the current counter are accepted;
+stale copies are rejected only after a higher counter has been recorded.
+Counters are not protected against rollback/editing on a compromised device.
+Physical NTAG215 behaviour is untested. It is local rollback evidence, **not
+clone prevention**.
 
-## 7. CoRDe — Coercion-Resistant Decryption
+## 7. CoRDe — procedural duress PIN + single designated decoy
 
 App-private PIN vault (JSON):
 - real and duress PIN each stored as PBKDF2-HMAC-SHA256: salt16 + iterations
   (default 120000) + hash32; compare constant-time.
 - `classify(pin) -> NONE | REAL | DURESS`.
 - REAL: open real vault normally.
-- DURESS: (a) destroy every real package KeySlot via SealedKeySlotStore
-  (delete wrapping key + zero/unlink slot) confirming each; (b) unlock/open
-  the pre-designated **decoy** package (marked `is_decoy=true`, excluded from
-  duress destruction); (c) never reveal the real keys. UI shows the decoy as
-  the ordinary vault. CoRDe requires explicit user setup of PIN, duress PIN
-  and decoy file; disabled by default. Honest limit: a coerced user who enters
-  the real PIN yields the real vault.
+- DURESS: (a) destroy every real package KeySlot via `destroyAllExceptDecoy`
+  (delete wrapping key + zero/unlink slot) confirming each, plus an orphan
+  `.slot` sweep; (b) **expose/filter the UI to only** the single pre-designated
+  **decoy** package (it does not auto-open/decrypt the decoy; the user must
+  still open it); (c) never reveal the real keys. CoRDe requires explicit user
+  setup of PIN, duress PIN and decoy id; disabled by default.
+  **Honest limits (audit):** procedural, not undetectable; a coerced user who
+  enters the real PIN yields the real vault; static app copy/claim ledger
+  mention CoRDe/duress/decoy and logs/Dev/Settings surfaces have exposed
+  metadata (see STATUS for code-fix status); no coercion usability study; PIN
+  length/throttling policy and Python/Kotlin salt parity were weak at audit
+  (remediation tracked). Corrupt state fails closed; duress deletion is
+  non-atomic; decoy exemption keyed off unsigned `meta.id` (local tamper
+  outside model).
 
 ## 8. Two-phone session link v2 (untrusted TCP / Wi-Fi Direct)
 
@@ -400,7 +454,11 @@ authenticated receipt. Receiver accepts into vault under its own Keystore-
 wrapped KeySlot; view enforces policy (time lock/expiry/recipient/views),
 verifies tags with the same AAD+FSKE, writes plaintext atomically, then
 eagerly destroys the slot on final view. No plaintext key in app-private
-files; ciphertext remains as noise after destruction.
+files; ciphertext remains after destruction. **Plaintext caveat (audit):**
+the decrypted viewer copy remains in app cache (`cache/opened/...`) until
+cleared (process start, lock/duress, delete, or Settings "Clear decrypted
+cache copies"); it is not plaintext erasure at view completion. No NIST
+SP 800-88 / physical-sanitisation claim.
 
 ## 9. Required API surface (for integration)
 

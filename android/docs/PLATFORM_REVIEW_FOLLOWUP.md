@@ -1,5 +1,8 @@
 # LETHE Android — follow-up platform review
 
+
+> **Provenance note (2027-01-01):** this historical review was an internal AI-assisted review by a delegated subagent using the same provider/model family as the implementation (`tokenharbor/deepseek-v4.1-flash-1214`), not an independent human/third-party audit. Earlier "independent" wording was corrected. See `AGENT_LOG.md` and `AUDIT_SUMMARY_V2.md`.
+
 **Review target:** commit `bfb188b` (`fix(android): verify key deletion and preserve identity/slots on transient errors`), compared with the task-5 review of `7c9bf0f` in [PLATFORM_REVIEW.md](PLATFORM_REVIEW.md).
 
 **Method.** Static diff review of `7c9bf0f..bfb188b` and the resulting code. I did not modify app code and did not start an emulator or run instrumentation tests. The lead reports **14/14 instrumentation test methods pass** on the API 34 emulator, including strict `containsAlias` deletion checks, missing-identity no-rotate, missing-slot-file preservation, tampered unsigned expiry, peer/manifest tamper, and cache cleanup. Those results are cited as **lead-reported**; the test source was inspected.

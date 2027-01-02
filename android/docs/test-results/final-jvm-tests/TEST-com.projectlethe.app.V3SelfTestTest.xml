@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.projectlethe.app.V3SelfTestTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2027-01-01T19:46:29" hostname="BENEDICT_LAP" time="0.133">
+  <properties/>
+  <testcase name="v2VectorHashUnchangedAndV3VectorHashDeterministic" classname="com.projectlethe.app.V3SelfTestTest" time="0.027"/>
+  <testcase name="pythonReferenceV3Vectors" classname="com.projectlethe.app.V3SelfTestTest" time="0.106"/>
+  <system-out><![CDATA[[ok] 1. V3 vector schema, issuer and sender/receiver identities/rings :: schema=3, schedule=fske_ratchet_v3, identities and 128-byte rings match
+[ok] 2. V3 ratchet key schedule: master, chainRoot, manifestKey, receiptKey, chain states, chunk keys + direction :: master/chainRoot/manifestKey/receiptKey/K0..K4/chunkKeys (dir 0 and 1) match exact vector bytes
+[ok] 3. V3 flight sealBytes reproduces exact frames, nonces, AAD, digest and manifest MAC :: 0x03 frames, nonces, AAD (LETHE:v3:AAD), ciphertext, digest and manifest MAC match byte-for-byte
+[ok] 4. V3 openBytes/verifyStaged roundtrip Python ciphertext; wrong root/total rejected :: Python v3 ciphertext opens/verifies in Kotlin; wrong root and v2 cross-confusion rejected
+[ok] 5. V3 receipt MAC matches exact hex vector (direction 1 domain) :: receiptMac(receiptKey, sessionId, manifest_mac, ciphertext_size) matches vector and rejects forgeries
+[ok] 6. V3 signed envelope with schedule reproduces canonical JSON, signature and envelope JSON :: schedule is signed; canonical JSON, preimage, Ed25519 signature, JSON and MAC check match exactly
+[ok] 7. V3 empty file and chunk boundary roundtrips (1, 65536, 65537 bytes) :: empty file uses zero frames; 1/65536/65537-byte files roundtrip through the v3 ratchet
+[ok] 8. V3 per-tap TERA binding: tap vectors verify meta.tera record, monotonic and pinned rules :: tap1/tap2 canonical/signature/TERA records match; counters 7/11 accepted; rollback, pin-below and missing meta.tera rejected
+[ok] 9. V3 AOTBC extra round: weak scores trigger extra; TapExtra canonical/signature/transcript/key binding match :: weak 0.677 triggers extra; TapExtra canonical/signature/transcript/keys match all three vector cases; stripped extra keys break MACs; core extra flow succeeds with matching keys
+[ok] 10. V3 signed revocation list: Python vector verifies, hash matches, rebuild is byte-identical :: Python revocation vector parses/verifies under pinned issuer, hash/canonical match, rebuild identical, wrong issuer and signature tamper rejected
+LETHE v3 FSKE reference vectors | Python <-> Kotlin byte interop: passed=10 total=10 failed=0
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

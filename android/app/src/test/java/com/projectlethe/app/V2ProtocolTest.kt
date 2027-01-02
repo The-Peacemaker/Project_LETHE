@@ -28,6 +28,7 @@ import com.projectlethe.app.core.v2.PccpV2
 import com.projectlethe.app.core.v2.PinClass
 import com.projectlethe.app.core.v2.PinVaultState
 import com.projectlethe.app.core.v2.PinVerifier
+import com.projectlethe.app.core.v2.SelfAttestAction
 import com.projectlethe.app.core.v2.PolicyV2
 import com.projectlethe.app.core.v2.SessionKeysV2
 import com.projectlethe.app.core.v2.TapCodecV2
@@ -338,9 +339,9 @@ class V2ProtocolTest {
         val a = newDevice("a")
         val b = newDevice("b")
         val field = InMemoryTapFieldV2()
-        val boot = a.bootstrapTap(field, "b", sessionId = session)
+        val boot = a.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
         assertTrue(boot.message.verify())
-        val received = b.receiveTap(field)
+        val received = b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         assertTrue(received.reply.verify())
         val complete = a.completeHandshake(field, boot.ephemeral, boot.message)
         assertArrayEquals(received.keys.masterKey, complete.keys.masterKey)
@@ -355,8 +356,8 @@ class V2ProtocolTest {
         assertFalse(complete.manifestKey.contentEquals(complete.receiptKey))
 
         val field2 = InMemoryTapFieldV2()
-        val boot2 = a.bootstrapTap(field2, "b", sessionId = session)
-        val received2 = b.receiveTap(field2)
+        val boot2 = a.bootstrapTap(field2, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        val received2 = b.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true))
         val complete2 = a.completeHandshake(field2, boot2.ephemeral, boot2.message)
         assertFalse(complete.keys.masterKey.contentEquals(complete2.keys.masterKey))
         assertArrayEquals(received2.keys.masterKey, complete2.keys.masterKey)
@@ -775,8 +776,8 @@ class V2ProtocolTest {
     fun invariant22_cordePbkdf2AndClassify() {
         var saltCounter = 0
         val state = CoRDe.createState(
-            realPin = "1234",
-            duressPin = "9999",
+            realPin = "246810",
+            duressPin = "135791",
             decoyId = "decoy-1",
             iterations = 1000,
             saltSource = {
@@ -789,17 +790,17 @@ class V2ProtocolTest {
         assertEquals(16, state.real!!.salt.size)
         assertEquals(32, state.real!!.hash.size)
         assertEquals(1000, state.real!!.iterations)
-        assertEquals(PinClass.REAL, state.classify("1234"))
-        assertEquals(PinClass.DURESS, state.classify("9999"))
-        assertEquals(PinClass.NONE, state.classify("0000"))
+        assertEquals(PinClass.REAL, state.classify("246810"))
+        assertEquals(PinClass.DURESS, state.classify("135791"))
+        assertEquals(PinClass.NONE, state.classify("000000"))
         assertEquals(PinClass.NONE, state.classify(""))
-        assertEquals(PinClass.NONE, PinVaultState().classify("1234"))
+        assertEquals(PinClass.NONE, PinVaultState().classify("246810"))
         assertEquals(120000, CoRDe.DEFAULT_ITERATIONS)
         val roundtrip = PinVaultState.fromJson(state.toJson())
-        assertEquals(PinClass.REAL, roundtrip.classify("1234"))
-        assertEquals(PinClass.DURESS, roundtrip.classify("9999"))
-        assertTrue(PinVerifier.fromMap(state.real!!.asMap()).matches("1234"))
-        assertFalse(PinVerifier.fromMap(state.real!!.asMap()).matches("0000"))
+        assertEquals(PinClass.REAL, roundtrip.classify("246810"))
+        assertEquals(PinClass.DURESS, roundtrip.classify("135791"))
+        assertTrue(PinVerifier.fromMap(state.real!!.asMap()).matches("246810"))
+        assertFalse(PinVerifier.fromMap(state.real!!.asMap()).matches("000000"))
     }
 
     @Test
@@ -860,13 +861,13 @@ class V2ProtocolTest {
         val a = newDevice("a", clock = { now - 60 })
         val b = newDevice("b", clock = { now })
         val field = InMemoryTapFieldV2()
-        a.bootstrapTap(field, "b", sessionId = session)
-        val received = b.receiveTap(field)
+        a.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        val received = b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         assertNotNull(received.reply)
         val future = newDevice("a2", clock = { now + 60 })
         val field2 = InMemoryTapFieldV2()
-        future.bootstrapTap(field2, "b", sessionId = session)
-        assertNotNull(b.receiveTap(field2))
+        future.bootstrapTap(field2, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        assertNotNull(b.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true)))
     }
 
     @Test
@@ -939,18 +940,18 @@ class V2ProtocolTest {
         val a = newDevice("a")
         val b = newDevice("b")
         val field = InMemoryTapFieldV2()
-        val boot = a.bootstrapTap(field, "b", sessionId = session)
+        val boot = a.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
         val swapped = boot.message.copy(ephPub = ByteArray(32) { 0x77 })
         assertFalse(swapped.verify())
         val field2 = InMemoryTapFieldV2()
         field2.put(swapped)
         expectLethe(LetheException.HandshakeError::class.java, "signature invalid") {
-            b.receiveTap(field2)
+            b.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
         // Swap the ephemeral public key in Tap2 after signing.
         val field3 = InMemoryTapFieldV2()
-        val boot3 = a.bootstrapTap(field3, "b", sessionId = session)
-        val received = b.receiveTap(field3)
+        val boot3 = a.bootstrapTap(field3, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        val received = b.receiveTap(field3, aotbc = AotbcInput(420.0, 0.02, 0, true))
         val badTap2 = received.reply.copy(ephPub = ByteArray(32) { 0x66 })
         assertFalse(badTap2.verify())
         val field4 = InMemoryTapFieldV2()
@@ -965,17 +966,17 @@ class V2ProtocolTest {
         val a = newDevice("a")
         val b = newDevice("b")
         val field = InMemoryTapFieldV2()
-        val boot = a.bootstrapTap(field, "b", sessionId = session)
-        b.receiveTap(field)
+        val boot = a.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         val replayField = InMemoryTapFieldV2()
         replayField.put(boot.message)
         expectLethe(LetheException.HandshakeError::class.java, "replay") {
-            b.receiveTap(replayField)
+            b.receiveTap(replayField, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
         // Tap2 nonce replay at the sender.
         val field2 = InMemoryTapFieldV2()
-        val boot2 = a.bootstrapTap(field2, "b", sessionId = session)
-        val received = b.receiveTap(field2)
+        val boot2 = a.bootstrapTap(field2, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        val received = b.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true))
         a.completeHandshake(field2, boot2.ephemeral, boot2.message)
         val replayTap2 = InMemoryTapFieldV2()
         replayTap2.put(received.reply)
@@ -989,15 +990,15 @@ class V2ProtocolTest {
         val b = newDevice("b")
         val future = newDevice("future", clock = { now + 61 })
         val field = InMemoryTapFieldV2()
-        future.bootstrapTap(field, "b", sessionId = session)
+        future.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
         expectLethe(LetheException.HandshakeError::class.java, "stale") {
-            b.receiveTap(field)
+            b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
         val past = newDevice("past", clock = { now - 61 })
         val field2 = InMemoryTapFieldV2()
-        past.bootstrapTap(field2, "b", sessionId = session)
+        past.bootstrapTap(field2, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
         expectLethe(LetheException.HandshakeError::class.java, "stale") {
-            b.receiveTap(field2)
+            b.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
     }
 
@@ -1010,7 +1011,7 @@ class V2ProtocolTest {
         assertEquals(0.585, weakMeasured.score(), 1e-12)
         a.bootstrapTap(field, "b", aotbc = weakMeasured, sessionId = session)
         expectLethe(LetheException.HandshakeError::class.java, "fail-closed") {
-            b.receiveTap(field)
+            b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
         // Legacy trust_score-only Tap1 (missing measured aotbc) fails closed at audit.
         val legacyMeta = meta("a", "b").toMutableMap().also {
@@ -1027,7 +1028,7 @@ class V2ProtocolTest {
         val field2 = InMemoryTapFieldV2()
         field2.put(signedLegacy)
         expectLethe(LetheException.HandshakeError::class.java, "aotbc") {
-            b.receiveTap(field2)
+            b.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
         val field3 = InMemoryTapFieldV2()
         expectLethe(LetheException.HandshakeError::class.java, "finite") {
@@ -1055,7 +1056,7 @@ class V2ProtocolTest {
         )
         field.put(msg)
         expectLethe(LetheException.HandshakeError::class.java, "component mismatch") {
-            b.receiveTap(field)
+            b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
         // Malformed AOTBC component types/ranges fail closed at signing/decoding.
         val badAotbc = linkedMapOf<String, Any?>(
@@ -1089,9 +1090,9 @@ class V2ProtocolTest {
         )
         val b = newDevice("b")
         val field = InMemoryTapFieldV2()
-        forgedDevice.bootstrapTap(field, "b", sessionId = session)
+        forgedDevice.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
         expectLethe(LetheException.HandshakeError::class.java, "ring signature invalid") {
-            b.receiveTap(field)
+            b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
     }
 
@@ -1111,7 +1112,7 @@ class V2ProtocolTest {
         val field = InMemoryTapFieldV2()
         field.put(clonedTap)
         expectLethe(LetheException.HandshakeError::class.java, "tap signature invalid") {
-            b.receiveTap(field)
+            b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
     }
 
@@ -1120,15 +1121,15 @@ class V2ProtocolTest {
         val a = newDevice("a")
         val charlie = newDevice("charlie")
         val field = InMemoryTapFieldV2()
-        a.bootstrapTap(field, "bravo", sessionId = session)
+        a.bootstrapTap(field, "bravo", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
         expectLethe(LetheException.HandshakeError::class.java, "addressed to 'bravo'") {
-            charlie.receiveTap(field)
+            charlie.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         }
         // Tap2 addressed to someone else.
         val b = newDevice("b")
         val field2 = InMemoryTapFieldV2()
-        val boot = a.bootstrapTap(field2, "b", sessionId = session)
-        val received = b.receiveTap(field2)
+        val boot = a.bootstrapTap(field2, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        val received = b.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true))
         val wrongReceiverMeta = received.reply.meta.toMutableMap().also { it["receiver"] = "zulu" }
         val wrongTap2 = TapCodecV2.signMessage(
             "tap2", "b", b.identity, b.ring,
@@ -1147,8 +1148,8 @@ class V2ProtocolTest {
         val a = newDevice("a")
         val b = newDevice("b")
         val field = InMemoryTapFieldV2()
-        val boot = a.bootstrapTap(field, "b", sessionId = session)
-        val received = b.receiveTap(field)
+        val boot = a.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        val received = b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         val otherSessionHex = ByteArray(16) { 0x42 }.toHex()
         val swappedMeta = received.reply.meta.toMutableMap().also { it["session"] = otherSessionHex }
         val swapped = received.reply.copy(meta = swappedMeta)
@@ -1164,8 +1165,8 @@ class V2ProtocolTest {
         val a = newDevice("a")
         val b = newDevice("b")
         val field = InMemoryTapFieldV2()
-        val boot = a.bootstrapTap(field, "b", sessionId = session)
-        val received = b.receiveTap(field)
+        val boot = a.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        val received = b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         val mismatched = received.reply.copy(challenge = ByteArray(32) { 0x55 })
         val field2 = InMemoryTapFieldV2()
         field2.put(mismatched)
@@ -1179,8 +1180,8 @@ class V2ProtocolTest {
         val a = newDevice("a")
         val b = newDevice("b")
         val field = InMemoryTapFieldV2()
-        val boot = a.bootstrapTap(field, "b", sessionId = session)
-        val received = b.receiveTap(field)
+        val boot = a.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        val received = b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         val wrongTap1Hash = ByteArray(32) { 0x33 }
         val swappedResponse = b.identity.sign(
             TapCodecV2.canonicalResponse(
@@ -1204,8 +1205,8 @@ class V2ProtocolTest {
         val a = newDevice("a")
         val b = newDevice("b")
         val field = InMemoryTapFieldV2()
-        val boot = a.bootstrapTap(field, "b", sessionId = session)
-        val received = b.receiveTap(field)
+        val boot = a.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+        val received = b.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
         val unsigned = received.reply.copy(ephPub = ByteArray(32), signature = ByteArray(0))
         val zeroTap2 = unsigned.copy(signature = b.identity.sign(unsigned.canonV2()))
         val field2 = InMemoryTapFieldV2()
@@ -1591,26 +1592,35 @@ class V2ProtocolTest {
     fun attack28_cordeSetupAndClassificationAttacks() {
         var n = 0
         val state = CoRDe.createState(
-            "1234", "9999", "decoy", iterations = 500,
+            "123456", "987654", "decoy", iterations = 500,
             saltSource = { n += 1; ByteArray(16) { (n + it).toByte() } }
         )
-        assertEquals(PinClass.NONE, state.classify("4321"))
+        assertEquals(PinClass.NONE, state.classify("432100"))
         expectLethe(LetheException.AccessError::class.java) {
-            CoRDe.createState("1234", "1234", "decoy", iterations = 10)
+            CoRDe.createState("123456", "123456", "decoy", iterations = 10)
         }
         expectLethe(LetheException.AccessError::class.java) {
-            CoRDe.createState("", "9999", "decoy", iterations = 10)
+            CoRDe.createState("", "987654", "decoy", iterations = 10)
         }
         expectLethe(LetheException.AccessError::class.java) {
-            CoRDe.createState("1234", "9999", "  ", iterations = 10)
+            CoRDe.createState("123456", "987654", "  ", iterations = 10)
         }
         expectLethe(LetheException.AccessError::class.java) {
-            CoRDe.createState("1234", "9999", "decoy", iterations = 0)
+            CoRDe.createState("123456", "987654", "decoy", iterations = 0)
+        }
+        expectLethe(LetheException.AccessError::class.java, "at least") {
+            CoRDe.createState("12345", "987654", "decoy", iterations = 10)
+        }
+        expectLethe(LetheException.AccessError::class.java, "same") {
+            CoRDe.createState("111111", "987654", "decoy", iterations = 10)
+        }
+        expectLethe(LetheException.AccessError::class.java, "same") {
+            CoRDe.createState("123456", "222222", "decoy", iterations = 10)
         }
         val tamperedReal = state.real!!.copy(hash = ByteArray(32) { 0x11 })
         val tamperedState = state.copy(real = tamperedReal)
-        assertEquals(PinClass.NONE, tamperedState.classify("1234"))
-        assertEquals(PinClass.DURESS, tamperedState.classify("9999"))
+        assertEquals(PinClass.NONE, tamperedState.classify("123456"))
+        assertEquals(PinClass.DURESS, tamperedState.classify("987654"))
         // Both verifiers always run; if both somehow match, DURESS wins
         // (fail closed toward protecting the real vault).
         val collidingReal = CoRDe.createVerifier("1234", ByteArray(16) { 1 }, iterations = 10)
@@ -1831,5 +1841,89 @@ class V2ProtocolTest {
         val correctlyBound = signedEnvelope(digestOfA, policyA, emptyList())
         assertTrue(correctlyBound.verifySignature())
         assertEquals(policyA, PccpV2.enforcePolicy(correctlyBound, "anyone", null, now))
+    }
+
+    @Test
+    fun aotbcHardAdmissionGatesRejectOutOfRangeEvenWhenScorePasses() {
+        val a = newDevice("a")
+        val b = newDevice("b")
+        val badInputs = listOf(
+            "attestation" to AotbcInput(420.0, 0.02, 0, false),
+            "tap_ms" to AotbcInput(10.0, 0.02, 0, true),
+            "tap_ms" to AotbcInput(6000.0, 0.02, 0, true),
+            "motion_var" to AotbcInput(420.0, 0.6, 0, true),
+            "retries" to AotbcInput(420.0, 0.02, 4, true)
+        )
+        for ((field, input) in badInputs) {
+            // Several of these still score above 0.70; the hard gate must reject them anyway.
+            if (field != "attestation") {
+                assertTrue("case $field should score >= 0.70 to exercise the hard gate", input.score() >= V2.AOTBC_MIN)
+            }
+            val fieldTap = InMemoryTapFieldV2()
+            a.bootstrapTap(fieldTap, "b", aotbc = input, sessionId = session)
+            expectLethe(LetheException.HandshakeError::class.java, "fail-closed") {
+                b.receiveTap(fieldTap, aotbc = AotbcInput(420.0, 0.02, 0, true))
+            }
+            // Direct helper also rejects with a clear field-specific error.
+            expectLethe(LetheException.TapError::class.java, field) {
+                input.requireAdmissionGates()
+            }
+        }
+        // A valid measured input passes the hard gates and the score threshold.
+        AotbcInput(420.0, 0.02, 0, true).requireAdmissionGates()
+    }
+
+    @Test
+    fun teraSelfAttestUpdateRepairsInterruptedAttestationAndFailsClosedOtherwise() {
+        val identity = fixedIdentity("tera-repair")
+        val ring = fixedRing(identity, "tera-repair")
+        val rec2 = TeraV2.createRecord(ring, identity, 2)
+        val rec3 = TeraV2.createRecord(ring, identity, 3)
+        val rec4 = TeraV2.createRecord(ring, identity, 4)
+
+        val normal = TeraV2.checkSelfAttestForUpdate(rec2, ring, 2)
+        assertEquals(SelfAttestAction.INCREMENT, normal.action)
+        assertEquals(3L, normal.targetCounter)
+
+        // Prior attestation wrote counter 3 but local persistence stayed at 2.
+        val repair = TeraV2.checkSelfAttestForUpdate(rec3, ring, 2)
+        assertEquals(SelfAttestAction.REPAIR, repair.action)
+        assertEquals(3L, repair.targetCounter)
+
+        // Rollback / clone / future counters still fail closed as tamper.
+        expectLethe(LetheException.RingError::class.java, "tamper") {
+            TeraV2.checkSelfAttestForUpdate(rec2, ring, 3)
+        }
+        expectLethe(LetheException.RingError::class.java, "tamper") {
+            TeraV2.checkSelfAttestForUpdate(rec4, ring, 2)
+        }
+        expectLethe(LetheException.RingError::class.java, "tamper") {
+            TeraV2.checkSelfAttestForUpdate(rec3, ring, 4)
+        }
+        // A forged record cannot be repaired: signature/ring parse fails first.
+        val tampered = rec3.copyOf().also { it[50] = (it[50].toInt() xor 1).toByte() }
+        expectLethe(LetheException.RingError::class.java) {
+            TeraV2.checkSelfAttestForUpdate(tampered, ring, 2)
+        }
+        // Existing equal-only helper remains strict.
+        expectLethe(LetheException.RingError::class.java, "tamper") {
+            TeraV2.checkSelfAttest(rec3, ring, 2)
+        }
+    }
+
+    @Test
+    fun cordePinPolicyRejectsShortAndTrivialPins() {
+        expectLethe(LetheException.AccessError::class.java, "at least 6") {
+            CoRDe.createState("12345", "987654", "decoy", iterations = 10)
+        }
+        expectLethe(LetheException.AccessError::class.java, "same") {
+            CoRDe.createState("111111", "987654", "decoy", iterations = 10)
+        }
+        expectLethe(LetheException.AccessError::class.java, "same") {
+            CoRDe.createState("123456", "aaaaaaaa", "decoy", iterations = 10)
+        }
+        val ok = CoRDe.createState("246810", "135791", "decoy", iterations = 10)
+        assertEquals(PinClass.REAL, ok.classify("246810"))
+        assertEquals(PinClass.DURESS, ok.classify("135791"))
     }
 }

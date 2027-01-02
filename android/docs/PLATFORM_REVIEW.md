@@ -1,5 +1,8 @@
 # LETHE Android — platform and security review
 
+
+> **Provenance note (2027-01-01):** this historical review was an internal AI-assisted review by a delegated subagent using the same provider/model family as the implementation (`tokenharbor/deepseek-v4.1-flash-1214`), not an independent human/third-party audit. Earlier "independent" wording was corrected. See `AGENT_LOG.md` and `AUDIT_SUMMARY_V2.md`.
+
 **Review target:** commit `7c9bf0f` (`feat(android): Keystore identity, wrapped vault, nine-phase ceremony UI, NFC ring path, and developer test bench`).
 
 **Method.** Static code review against [ANDROID_PLATFORM_NOTES.md](ANDROID_PLATFORM_NOTES.md), with the protocol constraints in [SPEC_CONFORMANCE.md](SPEC_CONFORMANCE.md) and the lead-reported runtime results. I did not modify app code, did not rebuild, and did not start an emulator. The lead reports 8/8 instrumentation tests and manual API 34 emulator flows; those are cited as **lead-reported**, not independently rerun here.

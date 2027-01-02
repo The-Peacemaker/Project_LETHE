@@ -1,5 +1,8 @@
 # LETHE Android — Independent Conformance and Security Review
 
+
+> **Provenance note (2027-01-01):** this historical review was an internal AI-assisted review by a delegated subagent using the same provider/model family as the implementation (`tokenharbor/deepseek-v4.1-flash-1214`), not an independent human/third-party audit. Earlier "independent" wording was corrected. See `AGENT_LOG.md` and `AUDIT_SUMMARY_V2.md`.
+
 **Commit reviewed:** `7c9bf0fa08446b958c60cb72d9e64e1b28cd80ca` ("feat(android): Keystore identity, wrapped vault, nine-phase ceremony UI, NFC ring path, and developer test bench")
 
 **Review date:** 31 Dec 2026

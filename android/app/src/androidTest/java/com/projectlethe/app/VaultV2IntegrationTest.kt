@@ -486,4 +486,47 @@ class VaultV2IntegrationTest {
         assertFalse("stage cache must be cleared", stage.exists())
         assertFalse("v2 verification cache must be cleared", verify.exists())
     }
+
+    @Test
+    fun destroyAllExceptDecoySweepsOrphanSlotWithoutPackageMetadata() {
+        val vault = VaultStoreV2(context, SealedKeySlotStore(context))
+        val slotStore = SealedKeySlotStore(context)
+        val decoyId = UUID.randomUUID().toString()
+        val orphanId = "orphan-" + UUID.randomUUID().toString().take(18)
+        val decoyFx = create(vault, decoyId, maxViews = 1, plaintext = "decoy survives orphan sweep v2")
+        val orphanKey = Crypto.randomBytes(32)
+        try {
+            vault.markDecoy(decoyId, true)
+            // Orphan slot: a real wrapped KeySlot + Keystore wrapping key with no package metadata directory.
+            slotStore.create(
+                slotId = orphanId,
+                key = orphanKey,
+                maxViews = 1,
+                expiresAt = null,
+                created = now
+            )
+            assertTrue("orphan wrapping key must exist before sweep", KeystoreCrypto.containsKeyStrict("lethe.slot.$orphanId"))
+            assertTrue(
+                "orphan slot file must exist before sweep",
+                File(context.noBackupFilesDir, "slots/$orphanId.slot").isFile
+            )
+            assertTrue(vault.listPackages().none { it.meta.id == orphanId })
+            assertEquals(SlotState.AVAILABLE, slotStore.inspect(orphanId).state)
+
+            val destroyed = vault.destroyAllExceptDecoy(decoyId)
+            assertTrue("orphan slot id must be reported destroyed: $destroyed", destroyed.contains(orphanId))
+            assertFalse("orphan wrapping key must be deleted", KeystoreCrypto.containsKeyStrict("lethe.slot.$orphanId"))
+            assertFalse(File(context.noBackupFilesDir, "slots/$orphanId.slot").exists())
+            assertEquals(SlotState.DESTROYED, slotStore.inspect(orphanId).state)
+
+            assertTrue("decoy wrapping key must be kept", KeystoreCrypto.containsKeyStrict("lethe.slot.$decoyId"))
+            assertEquals(SlotState.AVAILABLE, slotStore.inspect(decoyId).state)
+            assertFalse(vault.readMeta(decoyId).keyDestroyed)
+        } finally {
+            orphanKey.fill(0)
+            runCatching { slotStore.deleteSlot(orphanId) }
+            runCatching { vault.deletePackage(decoyId) }
+            decoyFx.source.delete()
+        }
+    }
 }

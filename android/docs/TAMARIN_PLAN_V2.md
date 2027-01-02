@@ -10,6 +10,12 @@ disclosure or claim ledger may say "formally verified", "Tamarin-proven", or
 "machine-checked" until the model runs under a pinned Tamarin version and all
 intended lemmas are verified (or failures are reported honestly).
 
+**Audit note (2027-01-01):** this is a draft plan/model only; no lemma has been
+proved, and no game-based computational definitions or reductions exist
+anywhere in the project (`AUDIT_SUMMARY_V2.md`). The model does not attempt to
+prove AOTBC spoofing resistance, TERA clone prevention, CoRDe
+indistinguishability, issuer trust-anchor validity, or plaintext erasure.
+
 ## 1. Scope
 
 Symbolic (Dolev–Yao) model of the **implemented v2 protocol core** as
@@ -21,22 +27,30 @@ wired app-layer state machines abstracted in §3.7–§3.9):
   verifier pins public key only;
 - Tap1/Tap2 with domain-separated canonical bytes, full-transcript response,
   audit order, freshness, replay FIFO (bounded abstraction), mandatory
-  measured AOTBC gate (`meta.aotbc` required, `trust_score` range and score
-  consistency, threshold 0.7, excluded from KDF);
+  sender-reported AOTBC heuristic (`meta.aotbc` required, `trust_score` range
+  and score consistency, threshold 0.7, excluded from KDF; note the model
+  abstracts sender-reported values as a pass/fail tag and cannot establish
+  physical-tap or relay security);
 - X25519 key agreement + HKDF-SHA256 key schedule (master, manifest, receipt,
-  FSKE per chunk);
-- FSKE flight frames: deterministic nonce, 164-byte AAD, AEAD, manifest MAC,
-  receipt MAC, streaming staged verification and atomic open;
+  per-chunk HKDF subkeys; not forward-secret — master is retained wrapped in
+  the KeySlot);
+- sealed flight frames: deterministic nonce, 164-byte AAD, AEAD, manifest
+  MAC, receipt MAC, streaming staged verification and atomic open;
 - PCCP envelope: policy set, signature, session binding, policy-digest
   recomputation, enforcement order, multi-policy selection, time predicates
-  (future `not_before` accepted at receipt, enforced at view without
-  consuming/destroying the slot; expired signed policy destroys the slot);
-- KeySlot erasure state and view counter (abstract state machine);
-- TERA counter state machine (owner self-attest, peer pin, missing/invalid
-  record ⇒ attestation false ⇒ score cap);
+  (future `not_before` accepted at receipt, applied at view without
+  consuming/destroying the slot; expired signed policy destroys the slot;
+  app-enforced view gate, not cryptographic time-lock);
+- KeySlot key-destruction state and view counter (abstract state machine;
+  plaintext viewer cache is outside the model);
+- TERA counter state machine (owner self-attest, peer pin, TOFU first contact,
+  equal counters accepted; device-signed not issuer-signed; missing/invalid
+  record rejects the NFC read in the UI — no `attestation=false ⇒ score cap`
+  path exists);
 - CoRDe branch (real/duress PIN classification with constant-work evaluation
   of both PBKDF2 verifiers, real-slot destruction except the single designated
-  decoy including orphan sweep, decoy open, corrupt-state fail-closed).
+  decoy including orphan `.slot` sweep, decoy **exposed/filtered not
+  auto-opened**, corrupt-state fail-closed; procedural, not undetectable).
 
 **Out of model:** Android Keystore internals, BouncyCastle/JCE code, memory
 wiping, NFC RF/NDEF framing, TCP framing, JSON parser implementation,

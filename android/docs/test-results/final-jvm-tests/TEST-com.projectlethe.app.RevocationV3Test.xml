@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.projectlethe.app.RevocationV3Test" tests="7" skipped="0" failures="0" errors="0" timestamp="2027-01-01T19:46:27" hostname="BENEDICT_LAP" time="0.113">
+  <properties/>
+  <testcase name="validListParsesVerifiesCanonicalizesAndQueries" classname="com.projectlethe.app.RevocationV3Test" time="0.02"/>
+  <testcase name="strictParserCorners" classname="com.projectlethe.app.RevocationV3Test" time="0.021"/>
+  <testcase name="tamperedSignatureOrContentRejected" classname="com.projectlethe.app.RevocationV3Test" time="0.004"/>
+  <testcase name="rollbackEpochRejected" classname="com.projectlethe.app.RevocationV3Test" time="0.018"/>
+  <testcase name="wrongIssuerRejectedInParseAndMerge" classname="com.projectlethe.app.RevocationV3Test" time="0.004"/>
+  <testcase name="forkSameEpochDifferentHashRejected" classname="com.projectlethe.app.RevocationV3Test" time="0.006"/>
+  <testcase name="malformedSchemaJsonAndOrderingRejected" classname="com.projectlethe.app.RevocationV3Test" time="0.037"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

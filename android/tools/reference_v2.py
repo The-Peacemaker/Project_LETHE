@@ -61,6 +61,28 @@ POLICY_DOMAIN = b"LETHE:v2:policy"
 PCCP_DOMAIN = b"LETHE:PCCP:v2"
 TERA_DOMAIN = b"LETHE:TERA:v2"
 
+# v3 FSKE ratchet schedule (new; v2 domains above remain untouched).
+SCHEDULE_RATCHET_V3 = "fske_ratchet_v3"
+V3_ROOT_DOMAIN = b"LETHE:v3:FSKE:root"
+V3_CHUNK_DOMAIN = b"LETHE:v3:FSKE:chunk"
+V3_NEXT_DOMAIN = b"LETHE:v3:FSKE:next"
+V3_MANIFEST_DOMAIN = b"LETHE:v3:manifest"
+V3_RECEIPT_DOMAIN = b"LETHE:v3:receipt"
+V3_AAD_DOMAIN = b"LETHE:v3:AAD"
+V3_FRAME_VERSION = 0x03
+V3_DIR_SENDER_TO_RECEIVER = 0
+V3_DIR_RECEIVER_TO_SENDER = 1
+
+# v3 AOTBC extra verification round (D-AOTBC) and per-tap TERA binding (D-TERA).
+EXTRA_DOMAIN = b"LETHE-EXTRA-v3"
+EXTRA_TRANSCRIPT_DOMAIN = b"LETHE:v3:extra-transcript"
+V3_MASTER_EXTRA_DOMAIN = b"LETHE:v3:master"
+TAP_EXTRA_TAG = "tap_extra"
+EXTRA_VERSION = 3
+MAX_EXTRA_ROUNDS = 2
+EXTRA_MIN = AOTBC_MIN
+TERA_META_KEYS = frozenset({"counter", "ring_hash16", "record"})
+
 TERA_MIME = "application/vnd.lethe.tera"
 RING_MIME = "application/vnd.lethe.ring"
 
@@ -361,11 +383,55 @@ def validate_aotbc(obj: Any) -> float:
     )
 
 
+def require_aotbc_gates(obj: Any) -> float:
+    """Hard fail-closed gates (D-AOTBC): invalid/malformed measurements never
+    reach the score threshold / extra round. Score < 0.70 with valid gates is
+    NOT a hard failure in v3: it triggers the signed extra round."""
+    if not isinstance(obj, dict):
+        raise TapError("AOTBC fail-closed: meta.aotbc must be an object")
+    score = validate_aotbc(obj)
+    if obj["attestation"] is not True:
+        raise TapError("AOTBC fail-closed: attestation must be true for admission")
+    tap_ms = float(obj["tap_ms"])
+    if not math.isfinite(tap_ms) or tap_ms < 50.0 or tap_ms > 5000.0:
+        raise TapError("AOTBC fail-closed: tap_ms outside allowed range [50, 5000] ms")
+    motion = float(obj["motion_var"])
+    if not math.isfinite(motion) or motion < 0.0 or motion > 0.5:
+        raise TapError("AOTBC fail-closed: motion_var outside allowed range [0.0, 0.5]")
+    retries = obj["retries"]
+    if not is_int(retries) or retries < 0 or retries > 3:
+        raise TapError("AOTBC fail-closed: retries outside allowed range [0, 3]")
+    return score
+
+
+def validate_tap_tera_meta(tera: Any) -> dict:
+    """Structural validation of `meta.tera` (D-TERA). The cryptographic record
+    check against the carrying ring happens in `audit_tap_v3`."""
+    if not isinstance(tera, dict) or set(tera.keys()) != TERA_META_KEYS:
+        raise TapError("meta.tera must have exactly counter, ring_hash16, record")
+    counter = tera["counter"]
+    if not is_int(counter) or counter < 0 or counter > 0xFFFFFFFFFFFFFFFF:
+        raise TapError("meta.tera.counter must be a non-negative 64-bit integer")
+    ring_hash = tera["ring_hash16"]
+    if not isinstance(ring_hash, str) or not _HEX32.fullmatch(ring_hash):
+        raise TapError("meta.tera.ring_hash16 must be 32 lowercase hex chars")
+    record_text = tera["record"]
+    if not isinstance(record_text, str):
+        raise TapError("meta.tera.record must be a base64 string")
+    try:
+        record = b64d(record_text)
+    except LetheV2Error as exc:
+        raise TapError("meta.tera.record is not valid base64") from exc
+    if len(record) != TERA_RECORD_SIZE:
+        raise TapError("meta.tera.record must be 105 bytes")
+    return {"counter": counter, "ring_hash16": ring_hash, "record": record}
+
+
 def validate_tap_meta(meta: Any) -> None:
     if not isinstance(meta, dict):
         raise TapError("meta must be an object")
     required = {"sender", "receiver", "session", "ts", "trust_score", "aotbc"}
-    allowed = required
+    allowed = required | {"tera"}
     keys = set(meta.keys())
     if not required.issubset(keys):
         raise TapError("meta is missing required fields (including measured aotbc)")
@@ -387,6 +453,8 @@ def validate_tap_meta(meta: Any) -> None:
     score = validate_aotbc(meta["aotbc"])
     if abs(score - float(trust)) >= 0.0005:
         raise TapError("AOTBC score does not match trust_score")
+    if "tera" in meta:
+        validate_tap_tera_meta(meta["tera"])
 
 
 @dataclass
@@ -1193,10 +1261,13 @@ class EnvelopeV2:
     policy: PolicyV2
     policies: list[PolicyV2] = field(default_factory=list)
     signature: str = ""
+    schedule: str | None = None
 
     def __post_init__(self) -> None:
         if not is_int(self.version) or self.version != PROTOCOL_VERSION:
             raise PolicyError("unsupported envelope version")
+        if self.schedule is not None and self.schedule != SCHEDULE_RATCHET_V3:
+            raise PolicyError("unsupported envelope schedule")
         if not isinstance(self.filename, str) or not self.filename:
             raise PolicyError("filename must be a non-empty string")
         _require_hex(self.sender_pub, _HEX64, "sender_pub")
@@ -1226,7 +1297,7 @@ class EnvelopeV2:
             raise PolicyError("malformed envelope signature")
 
     def unsigned_map(self) -> dict:
-        return {
+        data = {
             "version": PROTOCOL_VERSION,
             "filename": self.filename,
             "sender_pub": self.sender_pub,
@@ -1239,6 +1310,11 @@ class EnvelopeV2:
             "policy": self.policy.to_dict(),
             "policies": [item.to_dict() for item in self.policies],
         }
+        # Legacy v2 envelopes omit the schedule field entirely so their
+        # canonical bytes/signatures stay identical to the v2 vectors.
+        if self.schedule is not None:
+            data["schedule"] = self.schedule
+        return data
 
     def unsigned_canonical(self) -> str:
         return python_json(self.unsigned_map())
@@ -1272,7 +1348,13 @@ class EnvelopeV2:
             "policies",
             "signature",
         }
-        if set(data.keys()) != required:
+        if "schedule" in data:
+            allowed = required | {"schedule"}
+            if not isinstance(data["schedule"], str) or data["schedule"] != SCHEDULE_RATCHET_V3:
+                raise PolicyError("unsupported envelope schedule")
+        else:
+            allowed = required
+        if set(data.keys()) != allowed:
             raise PolicyError("envelope has missing or unknown fields")
         if not is_int(data["version"]) or data["version"] != PROTOCOL_VERSION:
             raise PolicyError("unsupported envelope version")
@@ -1314,6 +1396,7 @@ class EnvelopeV2:
             policy=policy,
             policies=policies,
             signature=signature,
+            schedule=data.get("schedule"),
         )
 
     @classmethod
@@ -1364,9 +1447,14 @@ class EnvelopeV2:
         else:
             digest = bytes(ciphertext_digest)
         try:
-            expected = manifest_mac(
-                key, bytes.fromhex(self.session_id), ciphertext_size, chunk_count, digest
-            ).hex()
+            if self.schedule == SCHEDULE_RATCHET_V3:
+                expected = v3_manifest_mac(
+                    key, bytes.fromhex(self.session_id), ciphertext_size, chunk_count, digest
+                ).hex()
+            else:
+                expected = manifest_mac(
+                    key, bytes.fromhex(self.session_id), ciphertext_size, chunk_count, digest
+                ).hex()
         except LetheV2Error:
             return False
         return hmac.compare_digest(self.manifest_mac, expected)
@@ -1383,7 +1471,10 @@ def seal_envelope(
     manifest_key: bytes,
     chunk_count: int,
     ciphertext_digest: bytes | str | None = None,
+    schedule: str | None = None,
 ) -> EnvelopeV2:
+    if schedule is not None and schedule != SCHEDULE_RATCHET_V3:
+        raise PolicyError("unsupported envelope schedule")
     policy_obj = _as_policy(policy)
     if isinstance(policies, (str, bytes)) or not isinstance(policies, Sequence):
         raise PolicyError("policies must be a list")
@@ -1405,9 +1496,14 @@ def seal_envelope(
         raise PolicyError("ciphertext digest must be 32 bytes")
     session_id16 = bytes.fromhex(session_id_hex)
     pd = policy_digest(policy_obj, policies_obj)
-    mm = manifest_mac(
-        manifest_key, session_id16, len(ciphertext), chunk_count, digest
-    ).hex()
+    if schedule == SCHEDULE_RATCHET_V3:
+        mm = v3_manifest_mac(
+            manifest_key, session_id16, len(ciphertext), chunk_count, digest
+        ).hex()
+    else:
+        mm = manifest_mac(
+            manifest_key, session_id16, len(ciphertext), chunk_count, digest
+        ).hex()
     unsigned = {
         "version": PROTOCOL_VERSION,
         "filename": filename,
@@ -1421,6 +1517,8 @@ def seal_envelope(
         "policy": policy_obj.to_dict(),
         "policies": [item.to_dict() for item in policies_obj],
     }
+    if schedule is not None:
+        unsigned["schedule"] = schedule
     canonical = python_json(unsigned)
     signature_bytes = ed_sign(
         sender_seed, PCCP_DOMAIN + b"\x00" + canonical.encode("utf-8")
@@ -1439,6 +1537,7 @@ def seal_envelope(
         policy=policy_obj,
         policies=policies_obj,
         signature=signature,
+        schedule=schedule,
     )
 
 
@@ -1709,6 +1808,954 @@ def create_pin_vault(
     )
 
 
+# ---------------------------------------------------------------------------
+# v3 Forward-Secure Session Key Evolution (FSKE) ratchet
+# ---------------------------------------------------------------------------
+def _v3_validate_total(total_chunks: int) -> None:
+    if not is_int(total_chunks) or total_chunks < 0 or total_chunks > 0xFFFFFFFF:
+        raise LetheV2Error("invalid total_chunks")
+
+
+def v3_chain_root(master_key: bytes, session_id16: bytes, total_chunks: int) -> bytes:
+    if len(bytes(master_key)) != 32:
+        raise LetheV2Error("master key must be 32 bytes")
+    session_id16 = bytes(session_id16)
+    if len(session_id16) != 16:
+        raise LetheV2Error("session id must be 16 bytes")
+    _v3_validate_total(total_chunks)
+    return hkdf_sha256(
+        bytes(master_key), session_id16, V3_ROOT_DOMAIN + be32(total_chunks), 32
+    )
+
+
+def v3_manifest_key(chain_root: bytes, session_id16: bytes) -> bytes:
+    if len(bytes(chain_root)) != 32:
+        raise LetheV2Error("chain root must be 32 bytes")
+    session_id16 = bytes(session_id16)
+    if len(session_id16) != 16:
+        raise LetheV2Error("session id must be 16 bytes")
+    return hkdf_sha256(bytes(chain_root), session_id16, V3_MANIFEST_DOMAIN, 32)
+
+
+def v3_receipt_key(master_key: bytes, session_id16: bytes) -> bytes:
+    if len(bytes(master_key)) != 32:
+        raise LetheV2Error("master key must be 32 bytes")
+    session_id16 = bytes(session_id16)
+    if len(session_id16) != 16:
+        raise LetheV2Error("session id must be 16 bytes")
+    return hkdf_sha256(
+        bytes(master_key),
+        session_id16,
+        V3_RECEIPT_DOMAIN + be32(V3_DIR_RECEIVER_TO_SENDER),
+        32,
+    )
+
+
+@dataclass
+class SessionKeysV3:
+    chain_root: bytearray
+    manifest_key: bytearray
+    receipt_key: bytearray
+    session_id: bytes
+    total_chunks: int
+
+    def __post_init__(self) -> None:
+        if len(self.chain_root) != 32 or len(self.manifest_key) != 32:
+            raise LetheV2Error("derived keys must be 32 bytes")
+        if len(self.receipt_key) != 32:
+            raise LetheV2Error("derived keys must be 32 bytes")
+        if len(self.session_id) != 16:
+            raise LetheV2Error("session id must be 16 bytes")
+        _v3_validate_total(self.total_chunks)
+
+    def wiped(self) -> bool:
+        for buf in (self.chain_root, self.manifest_key, self.receipt_key):
+            for index in range(len(buf)):
+                buf[index] = 0
+        return True
+
+
+def v3_master_key(
+    shared_secret: bytes, session_id16: bytes, extra_hash: bytes | None = None
+) -> bytes:
+    """v3 transient master key.
+
+    Without an extra round the derivation is byte-identical to the existing v3
+    vectors: HKDF(shared, sessionId, "LETHE:v2:master"). When the signed AOTBC
+    extra round was required (either tap scored < 0.70), the transcript hash is
+    bound into the info string: HKDF(shared, sessionId,
+    "LETHE:v3:master" || extra_hash(32)). Stripping the extra round therefore
+    yields a different master key and all derived keys/MACs fail.
+    """
+    shared_secret = bytes(shared_secret)
+    session_id16 = bytes(session_id16)
+    if len(shared_secret) != 32:
+        raise LetheV2Error("shared secret must be 32 bytes")
+    if len(session_id16) != 16:
+        raise LetheV2Error("session id must be 16 bytes")
+    if extra_hash is None:
+        info = MASTER_DOMAIN
+    else:
+        extra_hash = bytes(extra_hash)
+        if len(extra_hash) != 32:
+            raise LetheV2Error("extra transcript hash must be 32 bytes")
+        info = V3_MASTER_EXTRA_DOMAIN + extra_hash
+    return hkdf_sha256(shared_secret, session_id16, info, 32)
+
+
+def v3_extra_transcript_hash(canon_extras: list[bytes]) -> bytes:
+    """Bind the ordered signed TapExtra messages into one 32-byte transcript
+    hash. Order is deterministic: all accepted extra messages for tap1 (the
+    sender's tap) in round order, then all accepted extras for tap2 (the
+    receiver's tap) in round order."""
+    if not isinstance(canon_extras, list) or not canon_extras:
+        raise TapError("at least one canon extra message is required")
+    h = hashlib.sha256()
+    h.update(EXTRA_TRANSCRIPT_DOMAIN)
+    h.update(b"\x00")
+    h.update(be32(len(canon_extras)))
+    for canon in canon_extras:
+        canon = bytes(canon)
+        if not canon:
+            raise TapError("canon extra message must not be empty")
+        h.update(lp(canon))
+    return h.digest()
+
+
+def derive_session_keys_v3(
+    shared_secret: bytes,
+    session_id16: bytes,
+    total_chunks: int,
+    extra_hash: bytes | None = None,
+) -> SessionKeysV3:
+    shared_secret = bytes(shared_secret)
+    session_id16 = bytes(session_id16)
+    if len(shared_secret) != 32:
+        raise LetheV2Error("shared secret must be 32 bytes")
+    if len(session_id16) != 16:
+        raise LetheV2Error("session id must be 16 bytes")
+    _v3_validate_total(total_chunks)
+    master = bytearray(v3_master_key(shared_secret, session_id16, extra_hash))
+    try:
+        root = bytearray(v3_chain_root(master, session_id16, total_chunks))
+        manifest = bytearray(v3_manifest_key(root, session_id16))
+        receipt = bytearray(v3_receipt_key(master, session_id16))
+        return SessionKeysV3(
+            chain_root=root,
+            manifest_key=manifest,
+            receipt_key=receipt,
+            session_id=session_id16,
+            total_chunks=total_chunks,
+        )
+    finally:
+        for i in range(len(master)):
+            master[i] = 0
+
+
+def v3_chunk_key(
+    chain_state: bytes,
+    session_id16: bytes,
+    index: int,
+    total_chunks: int,
+    direction: int = V3_DIR_SENDER_TO_RECEIVER,
+) -> bytes:
+    if len(bytes(chain_state)) != 32:
+        raise FlightError("chain state must be 32 bytes")
+    session_id16 = bytes(session_id16)
+    if len(session_id16) != 16:
+        raise FlightError("session id must be 16 bytes")
+    _v3_validate_total(total_chunks)
+    if total_chunks < 1:
+        raise FlightError("total_chunks must be >= 1 for a chunk key")
+    if not is_int(index) or index < 0 or index >= total_chunks:
+        raise FlightError("chunk index out of range")
+    if direction not in (V3_DIR_SENDER_TO_RECEIVER, V3_DIR_RECEIVER_TO_SENDER):
+        raise FlightError("unsupported direction")
+    info = (
+        V3_CHUNK_DOMAIN
+        + be32(index)
+        + be32(total_chunks)
+        + be32(direction)
+    )
+    return hkdf_sha256(bytes(chain_state), session_id16, info, 32)
+
+
+def v3_next_chain_state(
+    chain_state: bytes, session_id16: bytes, next_index: int, total_chunks: int
+) -> bytes:
+    if len(bytes(chain_state)) != 32:
+        raise FlightError("chain state must be 32 bytes")
+    session_id16 = bytes(session_id16)
+    if len(session_id16) != 16:
+        raise FlightError("session id must be 16 bytes")
+    _v3_validate_total(total_chunks)
+    if not is_int(next_index) or next_index < 0 or next_index > total_chunks:
+        raise FlightError("next chain index out of range")
+    info = V3_NEXT_DOMAIN + be32(next_index) + be32(total_chunks)
+    return hkdf_sha256(bytes(chain_state), session_id16, info, 32)
+
+
+def v3_chain_states(
+    chain_root: bytes, session_id16: bytes, total_chunks: int
+) -> list[bytes]:
+    if len(bytes(chain_root)) != 32:
+        raise LetheV2Error("chain root must be 32 bytes")
+    _v3_validate_total(total_chunks)
+    state = bytes(chain_root)
+    states = [state]
+    for i in range(total_chunks):
+        state = v3_next_chain_state(state, session_id16, i + 1, total_chunks)
+        states.append(state)
+    return states
+
+
+def v3_chunk_nonce(session_id16: bytes, index: int) -> bytes:
+    session_id16 = bytes(session_id16)
+    if len(session_id16) != 16:
+        raise FlightError("session id must be 16 bytes")
+    if not is_int(index) or index < 0:
+        raise FlightError("chunk index must not be negative")
+    return session_id16[0:4] + be32(index) + be32(V3_DIR_SENDER_TO_RECEIVER)
+
+
+def v3_build_aad(
+    session_id16: bytes,
+    sender_pub: bytes,
+    receiver_pub: bytes,
+    policy_digest32: bytes,
+    filename: str,
+    index: int,
+    total_chunks: int,
+) -> bytes:
+    session_id16 = bytes(session_id16)
+    sender_pub = bytes(sender_pub)
+    receiver_pub = bytes(receiver_pub)
+    policy_digest32 = bytes(policy_digest32)
+    if len(session_id16) != 16:
+        raise FlightError("session id must be 16 bytes")
+    if len(sender_pub) != 32 or len(receiver_pub) != 32:
+        raise FlightError("sender/receiver public keys must be 32 bytes")
+    if len(policy_digest32) != 32:
+        raise FlightError("policy digest must be 32 bytes")
+    if total_chunks < 0 or index < 0 or index >= total_chunks:
+        raise FlightError("invalid chunk index")
+    return (
+        V3_AAD_DOMAIN
+        + session_id16
+        + sender_pub
+        + receiver_pub
+        + policy_digest32
+        + filename_hash32(filename)
+        + be32(index)
+        + be32(total_chunks)
+        + be32(V3_DIR_SENDER_TO_RECEIVER)
+    )
+
+
+def v3_manifest_mac(
+    manifest_key: bytes,
+    session_id16: bytes,
+    ciphertext_size: int,
+    total_chunks: int,
+    ciphertext_digest32: bytes,
+) -> bytes:
+    session_id16 = bytes(session_id16)
+    ciphertext_digest32 = bytes(ciphertext_digest32)
+    if len(bytes(manifest_key)) != 32:
+        raise FlightError("manifest key must be 32 bytes")
+    if len(session_id16) != 16:
+        raise FlightError("session id must be 16 bytes")
+    if len(ciphertext_digest32) != 32:
+        raise FlightError("ciphertext digest must be 32 bytes")
+    if not is_int(ciphertext_size) or ciphertext_size < 0:
+        raise FlightError("invalid ciphertext size")
+    _v3_validate_total(total_chunks)
+    message = (
+        V3_MANIFEST_DOMAIN
+        + session_id16
+        + be64(ciphertext_size)
+        + be32(total_chunks)
+        + ciphertext_digest32
+    )
+    return hmac.new(bytes(manifest_key), message, hashlib.sha256).digest()
+
+
+def v3_verify_manifest_mac(
+    manifest_key: bytes,
+    session_id16: bytes,
+    ciphertext_size: int,
+    total_chunks: int,
+    ciphertext_digest32: bytes,
+    expected_mac_hex: str,
+) -> bool:
+    if not isinstance(expected_mac_hex, str) or not _HEX64.fullmatch(expected_mac_hex):
+        return False
+    try:
+        expected = v3_manifest_mac(
+            manifest_key, session_id16, ciphertext_size, total_chunks, ciphertext_digest32
+        ).hex()
+    except LetheV2Error:
+        return False
+    return hmac.compare_digest(expected, expected_mac_hex)
+
+
+def v3_receipt_mac(
+    receipt_key: bytes,
+    session_id16: bytes,
+    manifest_mac_hex: str,
+    ciphertext_size: int,
+) -> bytes:
+    session_id16 = bytes(session_id16)
+    if len(bytes(receipt_key)) != 32:
+        raise FlightError("receipt key must be 32 bytes")
+    if len(session_id16) != 16:
+        raise FlightError("session id must be 16 bytes")
+    if not isinstance(manifest_mac_hex, str) or not _HEX64.fullmatch(manifest_mac_hex):
+        raise FlightError("manifest_mac_hex must be 64 lowercase hex chars")
+    if not is_int(ciphertext_size) or ciphertext_size < 0:
+        raise FlightError("invalid ciphertext size")
+    message = (
+        V3_RECEIPT_DOMAIN
+        + be32(V3_DIR_RECEIVER_TO_SENDER)
+        + session_id16
+        + manifest_mac_hex.encode("utf-8")
+        + be64(ciphertext_size)
+    )
+    return hmac.new(bytes(receipt_key), message, hashlib.sha256).digest()
+
+
+def v3_verify_receipt_mac(
+    receipt_key: bytes,
+    session_id16: bytes,
+    manifest_mac_hex: str,
+    ciphertext_size: int,
+    expected_mac_hex: str,
+) -> bool:
+    if not isinstance(expected_mac_hex, str) or not _HEX64.fullmatch(expected_mac_hex):
+        return False
+    try:
+        expected = v3_receipt_mac(
+            receipt_key, session_id16, manifest_mac_hex, ciphertext_size
+        ).hex()
+    except LetheV2Error:
+        return False
+    return hmac.compare_digest(expected, expected_mac_hex)
+
+
+def v3_parse_frames(
+    ciphertext: bytes, session_id16: bytes, total_chunks: int | None = None
+) -> list[FrameV2]:
+    """Parse and structurally validate v3 frames (version byte 0x03)."""
+    data = bytes(ciphertext)
+    session_id16 = bytes(session_id16)
+    if len(session_id16) != 16:
+        raise FlightError("session id must be 16 bytes")
+    frames: list[FrameV2] = []
+    pos = 0
+    index = 0
+    header_len = 1 + GCM_NONCE + 4
+    while pos < len(data):
+        if len(data) - pos < header_len:
+            raise FlightError("truncated frame header")
+        version = data[pos]
+        if version != V3_FRAME_VERSION:
+            raise FlightError("unsupported frame version")
+        nonce = data[pos + 1 : pos + 1 + GCM_NONCE]
+        expected_nonce = v3_chunk_nonce(session_id16, index)
+        if nonce != expected_nonce:
+            raise FlightError("frame nonce/index mismatch")
+        length = int.from_bytes(data[pos + 13 : pos + 17], "big")
+        if length < GCM_TAG + 1 or length > CHUNK + GCM_TAG:
+            raise FlightError("invalid frame length prefix")
+        end = pos + 17 + length
+        if end > len(data):
+            raise FlightError("truncated frame body")
+        sealed = data[pos + 17 : end]
+        raw = data[pos:end]
+        frames.append(FrameV2(index=index, nonce=nonce, sealed=sealed, raw=raw))
+        pos = end
+        index += 1
+    if total_chunks is not None:
+        _v3_validate_total(total_chunks)
+        if len(frames) != total_chunks:
+            raise FlightError("chunk count mismatch")
+    total = len(frames)
+    for i, frame in enumerate(frames):
+        plain_len = frame.plaintext_length
+        if i < total - 1:
+            if plain_len != CHUNK:
+                raise FlightError("non-final chunk must be exactly 65536 bytes")
+        else:
+            if not (1 <= plain_len <= CHUNK):
+                raise FlightError("final chunk must be 1..65536 bytes")
+    return frames
+
+
+def v3_seal_bytes(
+    plaintext: bytes,
+    chain_root: bytes,
+    session_id16: bytes,
+    sender_pub: bytes,
+    receiver_pub: bytes,
+    policy_digest32: bytes,
+    filename: str,
+) -> bytes:
+    plaintext = bytes(plaintext)
+    session_id16 = bytes(session_id16)
+    if len(bytes(chain_root)) != 32:
+        raise FlightError("chain root must be 32 bytes")
+    total = (len(plaintext) + CHUNK - 1) // CHUNK
+    if total > 0xFFFFFFFF:
+        raise FlightError("too many chunks")
+    out = bytearray()
+    state = bytes(chain_root)
+    for index in range(total):
+        piece = plaintext[index * CHUNK : (index + 1) * CHUNK]
+        key = v3_chunk_key(state, session_id16, index, total)
+        nonce = v3_chunk_nonce(session_id16, index)
+        aad = v3_build_aad(
+            session_id16,
+            sender_pub,
+            receiver_pub,
+            policy_digest32,
+            filename,
+            index,
+            total,
+        )
+        sealed = AESGCM(key).encrypt(nonce, piece, aad)
+        if len(sealed) != len(piece) + GCM_TAG:
+            raise FlightError("unexpected AEAD output length")
+        out += bytes([V3_FRAME_VERSION])
+        out += nonce
+        out += be32(len(sealed))
+        out += sealed
+        next_state = v3_next_chain_state(state, session_id16, index + 1, total)
+        # Best-effort wipe of mutable copies (state is bytes here).
+        state_buf = bytearray(state)
+        key_buf = bytearray(key)
+        for i in range(len(state_buf)):
+            state_buf[i] = 0
+        for i in range(len(key_buf)):
+            key_buf[i] = 0
+        del state_buf, key_buf
+        state = next_state
+    state = b""
+    return bytes(out)
+
+
+def v3_verify_staged(
+    ciphertext: bytes,
+    chain_root: bytes,
+    session_id16: bytes,
+    sender_pub: bytes,
+    receiver_pub: bytes,
+    policy_digest32: bytes,
+    filename: str,
+    total_chunks: int | None = None,
+) -> dict:
+    data = bytes(ciphertext)
+    session_id16 = bytes(session_id16)
+    if len(bytes(chain_root)) != 32:
+        raise FlightError("chain root must be 32 bytes")
+    frames = v3_parse_frames(data, session_id16, total_chunks)
+    total = len(frames)
+    state = bytes(chain_root)
+    for frame in frames:
+        key = v3_chunk_key(state, session_id16, frame.index, total)
+        aad = v3_build_aad(
+            session_id16,
+            sender_pub,
+            receiver_pub,
+            policy_digest32,
+            filename,
+            frame.index,
+            total,
+        )
+        try:
+            plaintext = AESGCM(key).decrypt(frame.nonce, frame.sealed, aad)
+        except InvalidTag as exc:
+            raise FlightError("AEAD authentication failed") from exc
+        if len(plaintext) != frame.plaintext_length:
+            raise FlightError("chunk length mismatch")
+        del plaintext
+        state = v3_next_chain_state(state, session_id16, frame.index + 1, total)
+    return {
+        "chunk_count": total,
+        "ciphertext_size": len(data),
+        "ciphertext_digest": hashlib.sha256(data).digest(),
+    }
+
+
+def v3_open_bytes(
+    ciphertext: bytes,
+    chain_root: bytes,
+    session_id16: bytes,
+    sender_pub: bytes,
+    receiver_pub: bytes,
+    policy_digest32: bytes,
+    filename: str,
+    total_chunks: int | None = None,
+) -> bytes:
+    data = bytes(ciphertext)
+    session_id16 = bytes(session_id16)
+    v3_verify_staged(
+        data,
+        chain_root,
+        session_id16,
+        sender_pub,
+        receiver_pub,
+        policy_digest32,
+        filename,
+        total_chunks,
+    )
+    frames = v3_parse_frames(data, session_id16, total_chunks)
+    total = len(frames)
+    out = bytearray()
+    state = bytes(chain_root)
+    for frame in frames:
+        key = v3_chunk_key(state, session_id16, frame.index, total)
+        aad = v3_build_aad(
+            session_id16,
+            sender_pub,
+            receiver_pub,
+            policy_digest32,
+            filename,
+            frame.index,
+            total,
+        )
+        try:
+            plaintext = AESGCM(key).decrypt(frame.nonce, frame.sealed, aad)
+        except InvalidTag as exc:
+            raise FlightError("AEAD authentication failed") from exc
+        out += plaintext
+        state = v3_next_chain_state(state, session_id16, frame.index + 1, total)
+    return bytes(out)
+
+
+# ---------------------------------------------------------------------------
+# v3 per-tap TERA binding (D-TERA) and signed AOTBC extra round (D-AOTBC)
+# ---------------------------------------------------------------------------
+def v3_tap_hash(tap: TapMessageV2) -> bytes:
+    return hashlib.sha256(tap.canon_v2()).digest()
+
+
+def make_tap_tera_meta(ring_image: bytes, device_seed: bytes, counter: int) -> dict:
+    """Build the signed `meta.tera` object for a v3 tap from a fresh TERA record."""
+    ring_image = bytes(ring_image)
+    record = create_tera_record(ring_image, device_seed, counter)
+    parsed = parse_tera_record(record, ring_image)
+    if parsed.counter != counter:
+        raise TeraError("TERA counter mismatch")
+    return {
+        "counter": parsed.counter,
+        "ring_hash16": parsed.ring_hash16.hex(),
+        "record": b64e(record),
+    }
+
+
+def audit_tap_v3(
+    msg: TapMessageV2,
+    issuer_pub: bytes,
+    now: int,
+    expected_receiver: str | None = None,
+    replay: TimestampedReplayWindow | None = None,
+    expected_tag: str | None = None,
+    peer_last_seen_counter: int | None = None,
+    peer_pinned_counter: int | None = None,
+) -> dict:
+    """v3 tap audit: v2 gates plus mandatory verified per-tap TERA proof.
+
+    Hard AOTBC failures (malformed/missing aotbc, attestation false, bounds,
+    score/trust mismatch) still raise. A valid score < 0.70 is NOT rejected
+    here: it returns low=True so the caller requires the signed extra round.
+    TERA record is verified under msg.ring and must satisfy
+    counter > peer_last_seen_counter (strict monotonic) and
+    counter >= peer_pinned_counter (pin baseline)."""
+    if expected_tag is not None and msg.tag != expected_tag:
+        raise TapError("unexpected tap tag")
+    ring = Ring.unpack(msg.ring)
+    if not ring.verify_issuer(issuer_pub):
+        raise TapError("issuer seal invalid")
+    if not msg.verify():
+        raise TapError("device signature invalid")
+    if not is_int(now):
+        raise TapError("now must be an integer")
+    if abs(now - msg.meta["ts"]) > TP_WINDOW:
+        raise TapError("tap timestamp outside freshness window")
+    if replay is not None and replay.contains(msg.nonce, now):
+        raise TapError("replay nonce rejected")
+    if msg.meta["sender"] != msg.sender_id:
+        raise TapError("sender label mismatch")
+    if expected_receiver is not None and msg.meta["receiver"] != expected_receiver:
+        raise TapError("receiver label mismatch")
+    if "aotbc" not in msg.meta:
+        raise TapError("AOTBC fail-closed: meta.aotbc is required")
+    score = require_aotbc_gates(msg.meta["aotbc"])
+    trust = float(msg.meta["trust_score"])
+    if not math.isfinite(trust) or not (0.0 <= trust <= 1.0):
+        raise TapError("AOTBC fail-closed: trust_score out of range")
+    if abs(score - trust) >= 0.0005:
+        raise TapError("AOTBC score does not match trust_score")
+    if "tera" not in msg.meta:
+        raise TapError("TERA fail-closed: meta.tera is required for v3 taps")
+    tera = validate_tap_tera_meta(msg.meta["tera"])
+    try:
+        record = parse_tera_record(tera["record"], msg.ring)
+    except TeraError as exc:
+        raise TapError(f"TERA fail-closed: {exc}") from exc
+    if record.counter != tera["counter"]:
+        raise TapError("TERA fail-closed: meta.tera.counter does not match record counter")
+    if record.ring_hash16.hex() != tera["ring_hash16"]:
+        raise TapError("TERA fail-closed: meta.tera.ring_hash16 does not match record")
+    if peer_last_seen_counter is not None:
+        if not is_int(peer_last_seen_counter) or peer_last_seen_counter < 0:
+            raise TapError("invalid peer_last_seen_counter")
+        if record.counter <= peer_last_seen_counter:
+            raise TapError(
+                "TERA fail-closed: counter replay/rollback rejected "
+                f"({record.counter} <= last seen {peer_last_seen_counter})"
+            )
+    if peer_pinned_counter is not None:
+        if not is_int(peer_pinned_counter) or peer_pinned_counter < 0:
+            raise TapError("invalid peer_pinned_counter")
+        if record.counter < peer_pinned_counter:
+            raise TapError(
+                "TERA fail-closed: counter below pinned baseline "
+                f"({record.counter} < pinned {peer_pinned_counter})"
+            )
+    if replay is not None:
+        replay.remember(msg.nonce, now)
+    return {
+        "score": trust,
+        "low": trust < AOTBC_MIN,
+        "extra_required": trust < AOTBC_MIN,
+        "tera_counter": record.counter,
+    }
+
+
+def validate_extra_meta(meta: Any) -> None:
+    if not isinstance(meta, dict):
+        raise TapError("extra meta must be an object")
+    required = {
+        "sender",
+        "receiver",
+        "session",
+        "ts",
+        "trust_score",
+        "aotbc",
+        "round",
+    }
+    if set(meta.keys()) != required:
+        raise TapError("extra meta must have exactly sender, receiver, session, ts, trust_score, aotbc, round")
+    if not isinstance(meta["sender"], str) or not meta["sender"]:
+        raise TapError("extra meta.sender must be a non-empty string")
+    if not isinstance(meta["receiver"], str) or not meta["receiver"]:
+        raise TapError("extra meta.receiver must be a non-empty string")
+    if not isinstance(meta["session"], str) or not _HEX32.fullmatch(meta["session"]):
+        raise TapError("extra meta.session must be 32 lowercase hex chars")
+    if not is_int(meta["ts"]):
+        raise TapError("extra meta.ts must be an integer")
+    trust = meta["trust_score"]
+    if not is_number(trust) or not math.isfinite(float(trust)):
+        raise TapError("extra meta.trust_score must be finite")
+    if not (0.0 <= float(trust) <= 1.0):
+        raise TapError("extra meta.trust_score out of range")
+    round_value = meta["round"]
+    if not is_int(round_value) or round_value < 1 or round_value > MAX_EXTRA_ROUNDS:
+        raise TapError(f"extra meta.round must be an integer in [1, {MAX_EXTRA_ROUNDS}]")
+    score = validate_aotbc(meta["aotbc"])
+    if abs(score - float(trust)) >= 0.0005:
+        raise TapError("extra AOTBC score does not match trust_score")
+
+
+@dataclass
+class TapExtraV3:
+    tag: str
+    sender_id: str
+    ring: bytes
+    extra_nonce: bytes
+    extra_challenge: bytes
+    tap1_hash: bytes
+    tap2_hash: bytes
+    meta: dict
+    signature: bytes = b""
+    version: int = EXTRA_VERSION
+
+    def __post_init__(self) -> None:
+        self.ring = bytes(self.ring)
+        self.extra_nonce = bytes(self.extra_nonce)
+        self.extra_challenge = bytes(self.extra_challenge)
+        self.tap1_hash = bytes(self.tap1_hash)
+        self.tap2_hash = bytes(self.tap2_hash)
+        self.signature = bytes(self.signature)
+        if not is_int(self.version) or self.version != EXTRA_VERSION:
+            raise TapError("unsupported tap_extra version")
+        if self.tag != TAP_EXTRA_TAG:
+            raise TapError("unknown tap_extra tag")
+        if not isinstance(self.sender_id, str) or not self.sender_id:
+            raise TapError("extra sender_id must be a non-empty string")
+        if len(self.ring) != RING_SIZE:
+            raise TapError("extra ring must be 128 bytes")
+        if len(self.extra_nonce) != 16:
+            raise TapError("extra_nonce must be 16 bytes")
+        if len(self.extra_challenge) != 32:
+            raise TapError("extra_challenge must be 32 bytes")
+        if len(self.tap1_hash) != 32 or len(self.tap2_hash) != 32:
+            raise TapError("tap1_hash/tap2_hash must be 32 bytes")
+        if self.signature and len(self.signature) != 64:
+            raise TapError("extra signature must be 64 bytes")
+        validate_extra_meta(self.meta)
+        if self.meta["sender"] != self.sender_id:
+            raise TapError("extra meta.sender must equal sender_id")
+
+    def canon_extra(self) -> bytes:
+        out = bytearray()
+        out += EXTRA_DOMAIN
+        out += b"\x00"
+        out += lp(self.tag.encode("utf-8"))
+        out += lp(self.sender_id.encode("utf-8"))
+        out += self.ring
+        out += self.extra_nonce
+        out += self.extra_challenge
+        out += self.tap1_hash
+        out += self.tap2_hash
+        out += lp(python_json(self.meta).encode("utf-8"))
+        return bytes(out)
+
+    def sign(self, device_seed: bytes) -> bytes:
+        self.signature = ed_sign(device_seed, self.canon_extra())
+        return self.signature
+
+    def verify(self, device_pub: bytes | None = None) -> bool:
+        if device_pub is None:
+            device_pub = Ring.unpack(self.ring).device_pub
+        if len(self.signature) != 64:
+            return False
+        return ed_verify(device_pub, self.signature, self.canon_extra())
+
+    def to_dict(self) -> dict:
+        return {
+            "version": self.version,
+            "tag": self.tag,
+            "sender_id": self.sender_id,
+            "ring": b64e(self.ring),
+            "extra_nonce": b64e(self.extra_nonce),
+            "extra_challenge": b64e(self.extra_challenge),
+            "tap1_hash": b64e(self.tap1_hash),
+            "tap2_hash": b64e(self.tap2_hash),
+            "meta": self.meta,
+            "signature": b64e(self.signature),
+        }
+
+    def to_json(self) -> str:
+        return python_json(self.to_dict())
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "TapExtraV3":
+        if not isinstance(data, dict):
+            raise TapError("tap_extra transport must be a JSON object")
+        required = {
+            "version",
+            "tag",
+            "sender_id",
+            "ring",
+            "extra_nonce",
+            "extra_challenge",
+            "tap1_hash",
+            "tap2_hash",
+            "meta",
+            "signature",
+        }
+        if set(data.keys()) != required:
+            raise TapError("tap_extra transport has missing or unknown fields")
+        if not is_int(data["version"]) or data["version"] != EXTRA_VERSION:
+            raise TapError("unsupported tap_extra version")
+        if data["tag"] != TAP_EXTRA_TAG:
+            raise TapError("unknown tap_extra tag")
+        for field in (
+            "ring",
+            "extra_nonce",
+            "extra_challenge",
+            "tap1_hash",
+            "tap2_hash",
+            "signature",
+        ):
+            if not isinstance(data[field], str):
+                raise TapError(f"tap_extra.{field} must be base64")
+        try:
+            ring = b64d(data["ring"])
+            nonce = b64d(data["extra_nonce"])
+            challenge = b64d(data["extra_challenge"])
+            tap1_hash = b64d(data["tap1_hash"])
+            tap2_hash = b64d(data["tap2_hash"])
+            signature = b64d(data["signature"])
+        except LetheV2Error as exc:
+            raise TapError(f"malformed tap_extra base64: {exc}") from exc
+        return cls(
+            tag=data["tag"],
+            sender_id=data["sender_id"],
+            ring=ring,
+            extra_nonce=nonce,
+            extra_challenge=challenge,
+            tap1_hash=tap1_hash,
+            tap2_hash=tap2_hash,
+            meta=data["meta"],
+            signature=signature,
+            version=data["version"],
+        )
+
+    @classmethod
+    def from_json(cls, text: str | bytes) -> "TapExtraV3":
+        try:
+            data = strict_json_loads(text)
+        except TapError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise TapError(f"malformed tap_extra JSON: {exc}") from exc
+        return cls.from_dict(data)
+
+
+def sign_tap_extra(
+    sender_id: str,
+    ring_image: bytes,
+    extra_nonce: bytes,
+    extra_challenge: bytes,
+    tap1_hash: bytes,
+    tap2_hash: bytes,
+    meta: dict,
+    device_seed: bytes,
+) -> TapExtraV3:
+    extra = TapExtraV3(
+        tag=TAP_EXTRA_TAG,
+        sender_id=sender_id,
+        ring=ring_image,
+        extra_nonce=extra_nonce,
+        extra_challenge=extra_challenge,
+        tap1_hash=tap1_hash,
+        tap2_hash=tap2_hash,
+        meta=meta,
+        signature=b"",
+    )
+    extra.sign(device_seed)
+    return extra
+
+
+def audit_tap_extra(
+    extra: TapExtraV3,
+    issuer_pub: bytes,
+    now: int,
+    expected_receiver: str,
+    expected_challenge: bytes,
+    expected_round: int,
+    tap1: TapMessageV2,
+    tap2: TapMessageV2,
+    expected_ring: bytes | None = None,
+    for_tap: str | None = None,
+    replay: TimestampedReplayWindow | None = None,
+) -> dict:
+    """Verify a signed TapExtra bound to fresh challenge/nonce/tap hashes.
+
+    Hard AOTBC failures raise. Score < 0.70 is accepted only when another round
+    remains (round < MAX_EXTRA_ROUNDS, retry_required=True); at the final round
+    it raises fail-closed. Nonce is remembered only after all checks pass."""
+    if extra.tag != TAP_EXTRA_TAG or extra.version != EXTRA_VERSION:
+        raise TapError("unexpected tap_extra tag/version")
+    ring = Ring.unpack(extra.ring)
+    if not ring.verify_issuer(issuer_pub):
+        raise TapError("extra ring issuer seal invalid")
+    if expected_ring is not None and extra.ring != bytes(expected_ring):
+        raise TapError("extra ring does not match expected peer ring")
+    if not extra.verify():
+        raise TapError("extra device signature invalid")
+    if for_tap == "tap1":
+        if extra.ring != tap1.ring or extra.sender_id != tap1.sender_id:
+            raise TapError("extra signer is not the Tap1 owner")
+    elif for_tap == "tap2":
+        if extra.ring != tap2.ring or extra.sender_id != tap2.sender_id:
+            raise TapError("extra signer is not the Tap2 owner")
+    elif for_tap is not None:
+        raise TapError("invalid for_tap selector")
+    if not is_int(now):
+        raise TapError("now must be an integer")
+    if abs(now - extra.meta["ts"]) > TP_WINDOW:
+        raise TapError("tap_extra timestamp outside freshness window")
+    if replay is not None and replay.contains(extra.extra_nonce, now):
+        raise TapError("tap_extra replay nonce rejected")
+    meta = extra.meta
+    if meta["sender"] != extra.sender_id:
+        raise TapError("extra sender label mismatch")
+    if meta["receiver"] != expected_receiver:
+        raise TapError("extra receiver label mismatch")
+    if meta["session"] != tap1.meta["session"] or meta["session"] != tap2.meta["session"]:
+        raise TapError("extra session mismatch")
+    if not is_int(expected_round) or meta["round"] != expected_round:
+        raise TapError("extra round mismatch")
+    if bytes(extra.extra_challenge) != bytes(expected_challenge):
+        raise TapError("extra challenge mismatch -- stale or replayed challenge")
+    if extra.tap1_hash != v3_tap_hash(tap1):
+        raise TapError("extra tap1 transcript hash mismatch")
+    if extra.tap2_hash != v3_tap_hash(tap2):
+        raise TapError("extra tap2 transcript hash mismatch")
+    score = require_aotbc_gates(meta["aotbc"])
+    trust = float(meta["trust_score"])
+    if not math.isfinite(trust) or abs(score - trust) >= 0.0005:
+        raise TapError("extra AOTBC score does not match trust_score")
+    if score < EXTRA_MIN and expected_round >= MAX_EXTRA_ROUNDS:
+        raise TapError(
+            "AOTBC extra fail-closed: score below 0.70 after max extra rounds"
+        )
+    if replay is not None:
+        replay.remember(extra.extra_nonce, now)
+    return {
+        "score": score,
+        "passed": score >= EXTRA_MIN,
+        "retry_required": score < EXTRA_MIN,
+        "round": expected_round,
+        "max_extra_rounds": MAX_EXTRA_ROUNDS,
+    }
+
+
+class TimestampedReplayWindow:
+    """Replay cache mirroring the Android hardening: 60 s window, cap 4096.
+
+    Entries are pruned only by age. If the cache is full of still-fresh nonces
+    a new nonce raises TapError (fail closed) instead of evicting a live one.
+    """
+
+    def __init__(
+        self,
+        window: int = TP_WINDOW,
+        capacity: int = 4096,
+        clock: int = 0,
+    ) -> None:
+        self.window = window
+        self.capacity = capacity
+        self.clock = clock
+        self._seen: dict[bytes, int] = {}
+
+    def prune(self, now: int) -> None:
+        for nonce in [n for n, ts in self._seen.items() if now - ts > self.window]:
+            del self._seen[nonce]
+
+    def contains(self, nonce: bytes, now: int | None = None) -> bool:
+        self.prune(self.clock if now is None else now)
+        return bytes(nonce) in self._seen
+
+    def remember(self, nonce: bytes, now: int | None = None) -> None:
+        t = self.clock if now is None else now
+        self.prune(t)
+        nonce = bytes(nonce)
+        if nonce in self._seen:
+            return
+        if len(self._seen) >= self.capacity:
+            raise TapError("replay cache full -- failing closed")
+        self._seen[nonce] = t
+
+    @property
+    def entries(self) -> dict[bytes, int]:
+        return dict(self._seen)
+
+
 __all__ = [
     "PROTOCOL_VERSION",
     "AOTBC_MIN",
@@ -1798,4 +2845,21 @@ __all__ = [
     "corde_hash",
     "PinVaultState",
     "create_pin_vault",
+    "EXTRA_DOMAIN",
+    "EXTRA_TRANSCRIPT_DOMAIN",
+    "V3_MASTER_EXTRA_DOMAIN",
+    "TAP_EXTRA_TAG",
+    "MAX_EXTRA_ROUNDS",
+    "EXTRA_MIN",
+    "require_aotbc_gates",
+    "validate_tap_tera_meta",
+    "v3_master_key",
+    "v3_extra_transcript_hash",
+    "v3_tap_hash",
+    "make_tap_tera_meta",
+    "audit_tap_v3",
+    "validate_extra_meta",
+    "TapExtraV3",
+    "sign_tap_extra",
+    "audit_tap_extra",
 ]

@@ -1,3 +1,5 @@
+> **Final remediation update (2027-01-02):** the remaining SRS/SDD/Report gaps were implemented in code where technically real after the audit/claims rewrite: v3 FSKE ratchet schedule (`fske_ratchet_v3`, v2 wire/vectors preserved), replay-cache freshness/fail-closed hardening, AOTBC hard gates plus signed weak-tap extra verification round bound into v3 keys, per-tap signed TERA binding with pinned/monotonic peer counters, signed issuer revocation list Kotlin core + Android store/import + offline `revoke`/`recover` CLI, CoRDe reserved-package validation and auto-open after confirmed key destruction, release issuer trust-anchor split (`8fe343fc...9f44`, no release private seed stored), release TEE/StrongBox Ed25519 policy + app-level biometric/device-credential signing gate, `FLAG_SECURE`, and eager plaintext-cache clearing. Final evidence: **146/146 JVM, 63/63 API-34 emulator instrumentation, lint 0 errors, Python v2 33/33, v3 10/10, revocation 130/130**; debug/release APK hashes in [TESTING.md](TESTING.md), authoritative status and remaining limits in [STATUS.md](STATUS.md). Where this document still describes pre-remediation gaps (e.g. no v3 ratchet, no FLAG_SECURE, release pins test issuer key, no recovery flow, decoy not auto-opened), **STATUS.md supersedes it**.
+
 # LETHE v2 — Invention Disclosure Draft
 
 > **Status: technical disclosure draft for attorney / technology-transfer
@@ -31,57 +33,73 @@ Key final facts for counsel:
   `HomeScreen`). `CeremonyScreen.kt` and `domain/CeremonyRunner.kt` were
   deleted; no single-phone simulation and no peer ring-paste fallback in
   product UI. v1 code is retained only as legacy reference/tests.
-- **Six named mechanisms** (all implemented in code; hardware validation
-  pending): AOTBC, PCCP, FSKE, TERA, CoRDe, external issuer split.
-- **Review fixes implemented:** policy-digest recomputation in every
-  `PccpV2.enforcePolicy`; mandatory `meta.aotbc` (no legacy trust-score-only
-  path; `trust_score` finite in `[0,1]` and matching recomputed score);
-  single designated CoRDe decoy invariant + orphan-slot sweep
-  (`destroyAllExceptDecoy`); time-lock accepted at receipt and denied at view
-  without consuming/destroying the slot; vault create/ingest enforce
+- **Design elements (NOT asserted as novel mechanisms; audit found low/uncertain
+  novelty):** AOTBC, PCCP, per-chunk HKDF subkeys (wire domain `FSKE`), TERA,
+  CoRDe, debug-factory/release-verifier split. All are combinations of known
+  art plus specific byte layouts/application rules; hardware validation is
+  pending. See §6.
+- **Review fixes implemented (pre-audit remediation; not a novelty basis):**
+  policy-digest recomputation in every `PccpV2.enforcePolicy`; mandatory
+  `meta.aotbc` (no legacy trust-score-only path; `trust_score` finite in
+  `[0,1]` and matching recomputed score); single designated CoRDe decoy
+  invariant + orphan `.slot` sweep (`destroyAllExceptDecoy`); time-lock
+  accepted at receipt and denied at view without consuming/destroying the
+  slot; vault create/ingest enforce
   `manifestKey == HKDF-SHA256(masterKey, sessionId, "LETHE:v2:manifest")`;
   CoRDe store fails closed on corrupt state (locked, classify NONE); CoRDe
-  classify evaluates both PBKDF2 verifiers unconditionally; UI hides
-  decoy/duress markers and package lists while locked/enabled, uses neutral
-  logs, keeps PINs in `remember` (not saved state), clears opened cache/
-  pending keys/staged ciphertext on lock/duress; release verifier build has
-  no factory seed and hides v1 legacy suites requiring factory provisioning;
-  `verifyStaged(File)` streams frames. Post-review R1: disabling CoRDe/vault
-  lock from Settings requires re-entering the real PIN
-  (`LetheViewModel.disableCoRDe`; duress/wrong PIN rejected without disabling
-  or unlocking); review updated to PASS. Instrumentation 39/39 was recorded
-  before this UI-only R1 change; JVM 85/85 re-run after R1; lint 0 errors;
-  release seed scan hits=[].
-- **Artifacts:** debug APK 21,045,844 B SHA-256
+  classify evaluates both PBKDF2 verifiers unconditionally; PINs kept in
+  `remember` (not saved state), clears opened cache/pending keys/staged
+  ciphertext on lock/duress; release verifier build has no factory seed and
+  hides v1 legacy suites requiring factory provisioning; `verifyStaged(File)`
+  streams frames. Post-review R1: disabling CoRDe/vault lock from Settings
+  requires re-entering the real PIN (`LetheViewModel.disableCoRDe`).
+  **Audit corrections:** the review was internal AI-assisted (same model
+  family), not independent; UI privacy was incomplete at audit (Home locked
+  package leak, static copy/logs/Dev gating, no package-list-while-locked);
+  instrumentation 39/39 predates R1 and is emulator-only. See
+  [AUDIT_SUMMARY_V2.md](AUDIT_SUMMARY_V2.md) and STATUS/TESTING.
+- **Artifacts (baseline 2027-01-01; final post-remediation hashes in
+  STATUS/TESTING):** debug APK 21,045,844 B SHA-256
   `228C47027C9A1A5A8AFA81FD4B7833458E684464ED6897AADB2A177CD581BAA2`;
   release APK 14,864,387 B SHA-256
   `A56C31BF6ED88A7775406D082A90EC3C05BF5F98A2A3C33E4CE39B7DC2D4356C`.
-  Release is verifier-only (no factory seed hex/bytes in DEX) but still
-  debug-signed and pins the documented test issuer public key; production
-  issuer custody is future work.
-- **Known limits (must not be overclaimed):** physical NFC
-  NTAG215/TERA/AOTBC/Wi-Fi Direct not yet hardware-validated (two-phone run
-  pending); AOTBC is a measured admission gate only, not relay/distance
-  proof; TERA clone window; CoRDe is not undetectable if the real PIN is
-  coerced and the UI is a research prototype; AndroidKeyStore wrapping level
-  not exposed; no physical NAND sanitisation; classical crypto/no PQ; no
-  formal verification; Tamarin draft not machine-checked; `viewPackage`
-  cooperates with app-private metadata defaults; multi-policy additional
-  recipients are selected by core/vault tests though the two-phone primary
-  policy binds the peer ring key.
+  Release omits the factory seed but assets contain committed public v1/v2
+  vector-fixture test seeds; it is debug-signed and pins a public test issuer
+  key whose private seed is public in the repo — **anyone can mint POC rings
+  accepted by the release verifier; it is not a trust anchor.** No
+  HSM/offline custody/production key rotation is implemented.
+- **Known limits (must not be overclaimed; audit-confirmed):** physical NFC
+  NTAG215/TERA/AOTBC/Wi-Fi Direct not hardware-validated (two-phone run
+  pending); AOTBC is a **sender-reported heuristic**, spoofable by a
+  key-owning peer, arbitrary uncalibrated weights, not a relay/distance or
+  admission security control; TERA is device-self-signed with TOFU first
+  contact and equal counters accepted (not clone-proof); CoRDe is procedural
+  and not undetectable (static copy/logs/Dev limits; real PIN coercion
+  defeats it; no study); the key schedule is **not forward-secret**
+  (masterKey retained wrapped in KeySlot); "time-lock" is app-enforced view
+  paste, not cryptographic; erasure is crypto-erase style (wrapping-key
+  deletion) with the decrypted viewer copy remaining in app cache until
+  cleared, not plaintext erasure/NIST; AndroidKeyStore wrapping level not
+  exposed; classical crypto/no PQ; no formal verification; Tamarin draft not
+  machine-checked; `viewPackage` cooperates with app-private metadata
+  defaults; multi-policy additional recipients are selected by core/vault
+  tests though the two-phone primary policy binds the peer ring key.
 
 ## 1. Title
 
-**Policy-Bound, Tap-Authenticated Offline File Transfer with Per-Chunk Key
-Evolution, Ring-Counter Attestation, and Coercion-Resistant Decryption**
+**Policy-Bound, Tap-Authenticated Offline File Transfer with Per-Chunk HKDF
+Subkeys, Signed Ring-Counter Rollback Evidence, and a Procedural Duress-PIN
+Decoy Branch**
 
-(Short title: "LETHE v2 — ring-anchored policy-bound offline transfer".)
+(Short title: "LETHE v2 — ring-anchored policy-bound offline transfer".
+**Novelty note:** audit verdict is low novel delta; this title describes the
+implementation, not an assertion of patentable novelty.)
 
 ## 2. Technical field
 
 Computer security; cryptographic protocols; short-range wireless/NFC
-authentication; secure data storage and deletion on mobile devices;
-coercion-resistant access control.
+authentication; secure data storage and key deletion on mobile devices;
+duress/decoy access control (procedural).
 
 ## 3. Background problem
 
@@ -101,12 +119,13 @@ example via NFC-bootstrapped local links) faces a combined problem:
 4. **Deletion that is meaningful on flash.** Physical overwrite on NAND is
    unreliable; deleting a non-exportable wrapping key ("crypto-erase") is the
    practical primitive, and deletion timing (eager vs lazy) matters.
-5. **Admission and coercion.** A tap-based admission score can gate
-   acceptance without entering key derivation; a user may be coerced to
-   reveal a PIN, motivating a duress branch that destroys real keys and opens
-   a decoy.
-6. **Factory trust split.** The issuer private key should not ship in
-   verifier devices; verifiers should pin only the issuer public key.
+5. **Admission and coercion.** A sender-reported tap heuristic can gate
+   acceptance without entering key derivation (not a security control); a
+   user may be coerced to reveal a PIN, motivating a procedural duress branch
+   that destroys real keys and exposes a decoy.
+6. **Factory build split.** The issuer seed should not ship in verifier
+   devices; verifiers pin the issuer public key (in this POC that pinned key
+   derives from a public test seed and is not a trust anchor).
 
 Prior prototypes (including the project's v1 and the cited related work)
 addressed parts of this but left gaps: raw concatenated transcripts, empty
@@ -122,46 +141,63 @@ verification remain open.
 A protocol and system ("LETHE v2") in which:
 
 - a **factory issuer** signs a 128-byte ring binding an owner id, an Ed25519
-  device public key and a recovery hash; verifier builds pin only the issuer
+  device public key and a recovery hash; verifier builds pin a 32-byte issuer
   public key and carry no factory private seed (debug builds carry a
-  documented public test seed for factory provisioning; `tools/issuer_cli.py`
-  models the offline production factory);
+  documented public test seed; `tools/issuer_cli.py` models an offline
+  factory CLI). **Not a trust anchor in this POC:** the pinned public key
+  derives from the public test seed; no HSM/custody/rotation is implemented;
 - two devices perform a **two-tap handshake** using domain-separated,
   length-prefixed canonical transcripts and a **full-transcript challenge
   response** (Tap2 signs a hash of Tap1 plus challenge, receiver id, receiver
   ring and session id);
-- an **admission gate (AOTBC)** requires a measured `meta.aotbc` object,
-  recomputes a score from signed tap duration, motion variance, retries and
-  attestation, checks `trust_score` is in `[0,1]` and matches the recomputed
-  score, fails closed below 0.7, and is excluded from key derivation;
+- an **AOTBC heuristic** requires a signed `meta.aotbc` object, recomputes a
+  score from sender-reported tap duration, motion variance, retries and an
+  attestation boolean, checks `trust_score` is in `[0,1]` and matches the
+  recomputed score, fails closed below 0.7, and is excluded from key
+  derivation. **It is a sender-reported heuristic, not a security control:**
+  the receiver does not compare it to its own measurement; weights are
+  arbitrary/uncalibrated; spoofable by a peer owning its key;
 - a **key schedule** derives master, manifest and receipt keys by
   HKDF-SHA256 with a session-id salt and distinct domain strings, and derives
-  a **per-chunk key (FSKE)** from `masterKey`, session id, chunk index and
-  total chunk count;
-- each chunk is sealed with AES-256-GCM under its FSKE key, a deterministic
-  nonce (`sessionId[0..3] ‖ BE32(index) ‖ BE32(0)`), and a 164-byte **AAD**
-  binding session, sender and receiver public keys, a policy-set digest, a
-  filename hash, index and total;
-- a **PCCP envelope** signs a canonical multi-policy set (view limit, time
-  lock, expiry, recipient public key/label, destruction mode) together with
-  session id, ciphertext digest, manifest MAC, size and chunk count; every
-  policy enforcement path recomputes and checks the policy digest against the
-  signed `policy_digest`, and that digest is bound into every chunk AAD;
+  a **per-chunk HKDF subkey** (wire domain `LETHE:v2:FSKE`) from `masterKey`,
+  session id, chunk index and total chunk count. **Not forward-secret:** no
+  ratchet; `masterKey` is retained wrapped in the KeySlot until erasure;
+  compromise of `masterKey` decrypts all chunks;
+- each chunk is sealed with AES-256-GCM under its per-chunk key, a
+  deterministic nonce (`sessionId[0..3] ‖ BE32(index) ‖ BE32(0)`), and a
+  164-byte **AAD** binding session, sender and receiver public keys, a
+  policy-set digest, a filename hash, index and total;
+- a **PCCP envelope** signs a canonical multi-policy set (view limit,
+  not-before predicate, expiry, recipient public key/label, destruction mode)
+  together with session id, ciphertext digest, manifest MAC, size and chunk
+  count; every policy enforcement path recomputes and checks the policy
+  digest against the signed `policy_digest`, and that digest is bound into
+  every chunk AAD. Standard signed-metadata + AAD composition; `"*"` + label
+  is label-only; `not_before` is an app-enforced view gate, not cryptographic
+  time-lock; additional recipient policies are core/vault-tested only;
 - a **keyed manifest MAC** and **receipt MAC** authenticate the complete
   flight and its acknowledgement; opening uses a streaming pre-verification
   pass with a discard sink and atomic temp-file rename;
-- a **TERA record** on the same NFC tag carries a device-signed monotonic
-  counter bound to the ring hash; owner self-attestation requires equality
-  with a local counter, peer pinning requires non-decreasing counters;
+- a **TERA record** on the same NFC tag carries a device-signed counter bound
+  to the ring hash; owner self-attestation requires equality with a local
+  counter, peer pinning rejects lower counters. **Not clone-proof:** first
+  contact is TOFU; equal counters are accepted; simultaneous clone at the
+  current counter passes; counters are plain SharedPreferences; device-signed
+  (not issuer-signed); rewritable tag;
 - a **CoRDe** PIN vault classifies real/duress PINs with constant-work
   evaluation of both PBKDF2 verifiers; the duress branch destroys all real
   package keyslots except the single pre-designated decoy (including orphan
-  slots) and opens the decoy without releasing real keys; corrupt vault state
-  fails closed;
+  `.slot` files) and **exposes/filters the UI to only the decoy (does not
+  auto-open it)** without releasing real keys; corrupt vault state fails
+  closed. Procedural only; not undetectable; real-PIN coercion defeats it;
 - a **vault** wraps each package key in an AndroidKeyStore AES key and
-  destroys it on the final permitted view (crypto-erase); a signed
-  time-lock policy is accepted/staged at receipt and enforced at view without
-  consuming or destroying the slot before the lock time.
+  destroys it on the final permitted view (crypto-erase style). **Not
+  plaintext erasure:** the decrypted viewer copy remains in app cache until
+  cleared; no NIST SP 800-88 / physical sanitisation claim. A signed
+  not-before predicate is accepted/staged at receipt and applied at view
+  without consuming or destroying the slot before the predicate time; this is
+  an app-enforced view gate, not a cryptographic time-lock (the receiver
+  holds the key before not-before).
 
 ## 5. Detailed embodiments (mapped to the nine phases)
 
@@ -176,8 +212,11 @@ A protocol and system ("LETHE v2") in which:
   (`LETHE_FACTORY_MODE=true`) carry the documented non-production test seed;
   release builds (`false`, empty seed) are verifier-only, contain no factory
   seed bytes/hex, refuse provisioning and import factory-provisioned 128-byte
-  ring images. The vector-fixture issuer is a separate test-only key, not the
-  debug factory key and not pinned by verifiers.
+  ring images. **Audit correction:** the pinned public key derives from that
+  public test seed, so anyone can mint rings the POC accepts — the issuer seal
+  is not a trust anchor. Release assets still contain committed public v1/v2
+  vector-fixture test seeds (separate, unpinned). No HSM/offline custody or
+  production key rotation is implemented; the release is debug-signed.
 - TERA record (`application/vnd.lethe.tera`, 105 B) is written as a second
   NDEF record with `counter=0`, signed by the device key (`NfcRing.writeV2`).
   Two-record NDEF read/write is implemented; physical NTAG215 write/read
@@ -186,7 +225,7 @@ A protocol and system ("LETHE v2") in which:
 ### 5.2 Phase 2 — Tap1
 
 - Sender generates ephemeral X25519 keypair, 16-byte nonce, 32-byte
-  challenge, 16-byte session id, measured AOTBC inputs; builds `meta`
+  challenge, 16-byte session id, sender-reported AOTBC heuristic inputs; builds `meta`
   (sender, receiver, session, ts, trust_score, mandatory aotbc); signs
   `canonV2`:
   `"LETHE-TAP-v2" ‖ 0x00 ‖ LP(tag) ‖ LP(sender_id) ‖ ring(128) ‖ eph(32) ‖
@@ -198,15 +237,21 @@ A protocol and system ("LETHE v2") in which:
 
 - Order: issuer seal → device signature → `|now − ts| ≤ 60` → 128-entry FIFO
   nonce memory → addressing/sender labels → AOTBC gate → remember nonce.
-- AOTBC: `score = round3(0.20·s_dur + 0.20·s_mot + 0.20·s_ret + 0.40·s_att)`
-  with `s_dur` plateau 80–1500 ms and linear falloff /3000, `s_mot =
-  1/(1+4·motion_var)`, `s_ret = max(0, 1−0.15·retries)`, `s_att ∈ {0,1}`.
-  `meta.aotbc` is mandatory; unknown/missing fields fail closed; recompute and
-  require `|score − trust_score| < 0.0005`, `trust_score` finite in `[0,1]`,
-  reject `trust_score < 0.7`. Score never enters HKDF.
-- Variant: `attestation` is set false when the tag lacks a valid TERA record,
-  capping the score at 0.6 (hardware-flow rule, spec §6; `NfcScreen` requires
-  a valid TERA read before pinning).
+- AOTBC (sender-reported heuristic): `score = round3(0.20·s_dur +
+  0.20·s_mot + 0.20·s_ret + 0.40·s_att)` with `s_dur` plateau 80–1500 ms and
+  linear falloff /3000, `s_mot = 1/(1+4·motion_var)`, `s_ret = max(0,
+  1−0.15·retries)`, `s_att ∈ {0,1}`. `meta.aotbc` is mandatory;
+  unknown/missing fields fail closed; recompute and require
+  `|score − trust_score| < 0.0005`, `trust_score` finite in `[0,1]`, reject
+  `trust_score < 0.7`. Score never enters HKDF. **Heuristic only:** inputs
+  are self-reported/signed by the sender; receiver checks only formula
+  consistency; spoofable by a key-owning peer; weights/threshold arbitrary;
+  one bad component can pass; no calibration.
+- Variant/actual behavior: the hardware UI requires a valid TERA record and
+  aborts/throws the NFC read when it is missing/invalid; there is **no**
+  `attestation=false → score ≤ 0.6` code path. Core `audit` trusts the signed
+  `attestation` boolean and does not consult TERA; TERA is not bound into the
+  tap transcript. (Previously claimed core/UI cap was not implemented.)
 
 ### 5.4 Phase 4 — Tap2 full-transcript response
 
@@ -217,7 +262,7 @@ A protocol and system ("LETHE v2") in which:
 - Sender verifies response under `tap2.ring.device_pub` after checking
   session, challenge, receiver/peer labels and auditing Tap2.
 
-### 5.5 Phase 5 — Key schedule
+### 5.5 Phase 5 — Key schedule (per-chunk HKDF; not forward-secret)
 
 - `shared = X25519(eph_priv, peer_eph_pub)` with zero peer/shared rejection.
 - `masterKey = HKDF-SHA256(shared, salt=sessionId16, info="LETHE:v2:master")`.
@@ -226,10 +271,14 @@ A protocol and system ("LETHE v2") in which:
 - `chunkKey_i = HKDF(masterKey, sessionId16, "LETHE:v2:FSKE" ‖ BE32(i) ‖
   BE32(totalChunks))`.
 - Shared secret wiped after derive; ephemeral private wiped in `finally`;
-  chunk keys wiped after each use. Vault create/ingest re-derive and check
-  `manifestKey` from `masterKey`/`sessionId` (instrumentation finding fixed).
+  chunk keys wiped after each use. **Audit correction:** deterministic
+  per-chunk derivation, **not forward-secure/key evolution**; sender retains
+  `masterKey` through the flight, receiver stores the wrapped `masterKey` in
+  its KeySlot until erasure; compromise of `masterKey` decrypts all chunks.
+  Vault create/ingest re-derive and check `manifestKey` from
+  `masterKey`/`sessionId` (instrumentation finding fixed).
 
-### 5.6 Phase 6 — FSKE sealed flight
+### 5.6 Phase 6 — Sealed flight (per-chunk HKDF subkeys + AAD)
 
 - Frame: `0x02 ‖ nonce_i(12) ‖ BE32(len(sealed_i)) ‖ sealed_i`;
   `sealed_i = AES-256-GCM(chunkKey_i, nonce_i, plaintext_i, AAD_i)`.
@@ -244,7 +293,7 @@ A protocol and system ("LETHE v2") in which:
   UTF8(manifestMacHex) ‖ BE64(ciphertextSize))`.
 - Receiver pre-verifies every GCM tag with a discard sink (streaming
   `verifyStaged(File)`) before sending the receipt ACK; sender verifies the
-  receipt MAC.
+  receipt MAC. Standard chunked-AEAD/streaming construction (known art).
 
 ### 5.7 Phase 7 — PCCP envelope
 
@@ -260,13 +309,20 @@ A protocol and system ("LETHE v2") in which:
 - Enforcement order: signature → recompute/compare `policy_digest` → session
   binding → first matching policy (pub or `"*"`+label) → `max_views ≥ 1` →
   `not_before` → `expires_at` → `destruction == "cryptographic_erasure"`.
-  Time-lock: receipt/accept accepts a future `not_before` (staged), view-time
+  "Time-lock": receipt/accept accepts a future `not_before` (staged), view-time
   enforcement denies "policy not yet valid (time-locked)" without consuming
-  or destroying the slot; expired signed policies destroy the slot.
+  or destroying the slot; expired signed policies destroy the slot. This is a
+  signed timestamp predicate against the local wall clock enforced by the
+  cooperating app, **not cryptographic time-lock** (the receiver holds the
+  key before `not_before`; modified client/clock bypasses it). `"*"` with a
+  concrete label is label-only.
 - Embodiment: view counters stored in an encrypted KeySlot; final view
-  deletes the Keystore wrapping key (crypto-erase). The two-phone UI binds the
-  primary policy to the pinned peer ring key; additional recipient policies
-  are created/signed/selected in core and vault tests.
+  deletes the Keystore wrapping key (crypto-erase style). **Not plaintext
+  erasure:** the decrypted viewer copy remains in app cache until cleared;
+  slot overwrite is a 64-byte prefix plus unlink; no NIST/physically-erased
+  claim. The two-phone UI binds the primary policy to the pinned peer ring
+  key; additional recipient policies are created/signed/selected in core and
+  vault tests only.
 
 ### 5.8 Phase 8 — Link and receiver staging
 
@@ -283,146 +339,208 @@ A protocol and system ("LETHE v2") in which:
 ### 5.9 Phase 9 — View, erasure, TERA, CoRDe
 
 - View: enforce policy with `now`, unwrap KeySlot, increment/persist view
-  counter before releasing key, decrypt with same AAD+FSKE, atomic write,
-  eagerly destroy slot on final view. Signature, peer binding, digest,
-  session and manifest MAC are checked before any destructive cleanup;
-  tampered/unsigned expiry cannot trigger slot deletion.
+  counter before releasing key, decrypt with the same AAD and per-chunk HKDF
+  subkeys, atomic write, eagerly destroy slot on final view (key destruction
+  only; decrypted viewer cache copy remains until cleared). Signature, peer
+  binding, digest, session and manifest MAC are checked before any
+  destructive cleanup; tampered/unsigned expiry cannot trigger slot deletion.
 - TERA: record `0x02 ‖ owner_id(16) ‖ SHA256(ring)[:16] ‖ counter(8 BE) ‖
   Sig_device("LETHE:TERA:v2" ‖ 0x00 ‖ version ‖ owner ‖ ring_hash ‖
   counter)`. Owner self-attest: verify issuer seal, owner/ring-hash binding,
   signature, `counter == localCounter`, increment, sign, write, read back,
   update local counter. Peer pin: verify, require `counter ≥ lastSeen`.
+  **Limits:** device-self-signed (not issuer-signed); first contact is TOFU;
+  equal counters accepted; rewritable ordinary NDEF; plain SharedPreferences;
+  identity reset clears counters; physical NTAG215 untested; not clone-proof.
 - CoRDe: `PinVerifier{salt16, iterations, hash32}` via PBKDF2-HMAC-SHA256
   (120 000 default), constant-time compare, **both verifiers evaluated
   unconditionally** (DURESS preferred if both match); DURESS destroys every
-  real KeySlot except the single designated decoy id (including orphan slot
-  files, confirming each deletion), opens the decoy package, never reveals
-  real keys; UI hides decoy/duress markers and shows the decoy as the ordinary
-  vault; corrupt state fails closed (locked, classify NONE); lock/duress
-  scrubs opened cache, pending keys and staged ciphertext. Disabled by
-  default; explicit setup required.
+  other KeySlot except the single designated decoy id (including orphan
+  `.slot` files, confirming each deletion), **exposes/filters the UI to only
+  the designated decoy package (does not auto-open/decrypt it)**, never
+  reveals real keys; corrupt state fails closed (locked, classify NONE);
+  lock/duress scrubs opened cache, pending keys and staged ciphertext.
+  Disabled by default; explicit setup required. **Limits:** procedural, not
+  undetectable; static copy/logs/Dev/Settings surfaces (Home locked leak
+  etc. at audit — see STATUS); no PIN minimum/throttle at audit unless code
+  remediation landed; no coercion study; decoy exemption uses unsigned
+  `meta.id`; duress deletion non-atomic. Correction: earlier text said
+  "opens the decoy package"; code shows/filters only.
 
-## 6. Novelty / delta vs cited prior art (to be validated)
+## 6. Novelty / delta assessment (audit-corrected: low / uncertain)
 
-| Prior art | What it discloses (per project notes; verify) | Delta proposed here |
+**Honest assessment (see `AUDIT_PATENT_NOVELTY.md` and
+`AUDIT_SUMMARY_V2.md`):** the novelty delta is **low**. Every design element
+decomposes into known art plus a specific byte layout or application-level
+rule. No new cryptographic construction, no new hardness assumption, and no
+non-obvious technical effect has been identified. The strongest honest claim
+is a specific, reproducible protocol artifact and engineering hardening case
+study. The candidate concepts below are **only** possible subjects for an
+attorney/prior-art assessment, not assertions of inventiveness; each is
+likely obvious over known art.
+
+| Prior art (known art to search/verify) | What it discloses | What LETHE v2 actually adds |
 |---|---|---|
-| Maarouf 2024 (LETHE precursor) | Tap-mediated offline transfer, ring identity, PCCP, lazy KeySlot, AOTBC placeholder | v2-specific combination: domain-separated transcript + full-transcript response, FSKE per-chunk keys with AAD binding, keyed manifest/receipt, TERA counter record, CoRDe duress logic, external issuer split |
-| Darwish 2026 | (verify) proximity/transfer security | The specific binding of policy digest + session + both public keys + filename hash + index/total into chunk AAD, and counter-attested tag admission |
-| Ember 2026 | (verify) ephemeral/offline sharing | Ring-anchored identity with issuer split plus crypto-erase vault and duress branch |
-| AirDrop / Quick Share | Proximity transfer, link encryption, account/cloud-assisted discovery | Offline, no-account, policy-bound flight with explicit AAD/FSKE/manifest and ring-counter attestation; not a relay/distance proof |
-| Signal | E2E messaging, authenticated key exchange, disappearing messages | File-centric tap handshake with NFC ring pin, policy envelope bound to AEAD context, TERA counter, CoRDe decoy vault |
+| Tink streaming AEAD (`AES-GCM-HKDF-STREAMING`), age STREAM, libsodium secretstream, TLS 1.3 record protection | Per-chunk/segment key derivation with HKDF from a master/file key, segment index/nonce prefix, deterministic nonces, AEAD with context/AAD | Specific HKDF info string/layout and including total chunk count; policy digest + session + both pubkeys + filename hash + index/total in AAD. Application-specific layout, standard composition. |
+| JOSE/JWS, COSE, PASETO, JCS (RFC 8785), Macaroons/Biscuit, signed manifests | Signed canonical JSON/capability/policy envelopes | Recomputing policy digest in every enforcement overload and binding it into chunk AAD. Bug-fix/hardening invariant, not a new token design. |
+| FIDO/WebAuthn `signCount`, TPM NV monotonic counters, YubiKey/OTP counters, secure-element counters, NFC/NTAG215 anti-cloning | Signed counters for rollback/clone detection; NDEF MIME records | Two-record NDEF layout, ring-hash binding, owner-equality vs peer `>=` rule, coupling to an AOTBC threshold in the UI. Signed counter on a rewritable tag with TOFU/equal-counter caveats; application convention, not a new attestation primitive. |
+| Duress PIN codes, hidden/decoy volumes, plausible-deniability vault apps | Duress branch + decoy vault | Single-designated-decoy id invariant + orphan `.slot` sweep + Keystore-wrapped per-package keyslot destruction + constant-work PBKDF2 classification. Engineering combination, not a new coercion-resistant mechanism; procedural and not undetectable. |
+| Android Keystore key deletion / crypto-shredding (NIST SP 800-88 cryptographic erase concept) | Deleting a non-exportable wrapping key to render ciphertext unreadable | Policy-gated deletion of a per-package wrapping key on final permitted view. Standard crypto-erase + application rule; plaintext viewer cache remains until cleared; no physical sanitisation. |
+| Offline CA / certificate pinning, code-signing key splits | Verifier pins issuer public key; private key offline/HSM; debug test keys | BuildConfig factory flag + debug seed; `issuer_cli.py` CLI model. Standard release engineering/PKI practice, not invention. In this POC the pinned key derives from a public test seed and is not a trust anchor. |
+| TLS 1.3 / Noise / SIGMA | Domain-separated handshake transcripts, responder authentication over transcript hash, channel binding | Full-transcript response over `SHA256(canonV2(tap1))`, challenge, receiver id/ring, session carried in Tap2. Standard authenticated handshake practice. |
+| Signal Double Ratchet | Forward secrecy / post-compromise security via evolving/deleted chain keys | LETHE v2 has **no ratchet** and is not forward-secret; contrast rather than delta. |
+| Layer 1: Maarouf 2024 (LETHE precursor), Darwish 2026, Ember 2026, AirDrop/Quick Share, Signal | v1 tap-mediated transfer, ring identity, PCCP, lazy KeySlot, AOTBC placeholder; proximity transfer; messaging deletion | v2 is implementation hardening/integration of known primitives plus the byte layouts above. Verify citations before filing or publishing. |
 
-**Candidate inventive concepts (for attorney assessment, not assertions):**
+**Candidate concepts (for attorney/prior-art assessment only; low expected
+value; not asserted):**
 
-1. Binding a signed multi-policy/time-lock envelope's policy-set digest and
-   session id into *every* AEAD chunk's AAD together with sender/receiver
-   keys, filename hash, index and total, where each chunk has a distinct
-   HKDF-derived key and deterministic nonce derived from the session id and
-   index, and where every policy enforcement path recomputes the policy
-   digest.
-2. A two-record NDEF tag layout in which the second record is a device-signed
-   monotonic counter over the ring hash, with owner-equality self-attestation
-   and peer non-decreasing pinning, and where absence/invalidity of the
-   record caps an admission score below threshold.
-3. A coercion-resistant branch that, on a duress PIN (classified with
-   constant-work evaluation of both verifiers), destroys real
-   Keystore-wrapped package keys except a single designated decoy (including
-   orphan keyslots) and opens the decoy while keeping the real vault
-   unreadable, combined with a threshold admission gate excluded from key
-   derivation.
-4. A full-transcript challenge response in which the responder signs a hash
-   of the entire canonical initiator transcript plus challenge, receiver id,
-   receiver ring and session id, and the initiator's second tap carries that
-   response inside its own signed transcript.
+1. A narrow combination binding a signed multi-policy/not-before envelope's
+   policy-set digest and session id into every AEAD chunk's AAD together with
+   sender/receiver keys, filename hash, index and total, with per-chunk HKDF
+   keys and deterministic nonces and policy-digest recomputation in every
+   enforcement path. Likely obvious over Tink/age + JOSE/COSE practice.
+2. A two-record NDEF layout where the second record is a device-signed
+   counter over the ring hash with owner-equality self-attestation and peer
+   non-decreasing pinning, coupled to an admission heuristic threshold.
+   Likely obvious over FIDO/TPM signed-counter art; the "attestation caps
+   score below threshold" rule is only a UI flow, not core, and the counter is
+   TOFU/equal-counter-accepting, not clone-proof.
+3. A single-designated-decoy invariant + orphan `.slot` sweep + per-package
+   Keystore wrapping-key deletion tied to signed policy enforcement, with
+   constant-work duress classification. Known duress/decoy vaults + standard
+   crypto-erase; procedural, not undetectable.
+4. A full-transcript challenge response over the canonical initiator
+   transcript with the response carried in the second signed tap. Standard
+   SIGMA/Noise/TLS-style transcript binding.
 
-## 7. Illustrative claims (draft only; not legal claims)
+**Conclusion:** as claimed in earlier drafts (broad omnibus method claim),
+**not worth pursuing**; the delta is close to zero at mechanism level and the
+combination produces expected effects. Defensive publication is the more
+rational default; a narrow provisional is only defensible after a real
+prior-art search and attorney review finds a specific technical improvement
+with an unexpected effect. No legal opinion is given here.
 
-**Independent claim 1 (method).** A computer-implemented method for
-transferring a file between a sender device and a receiver device, comprising:
-generating, by the sender device, an ephemeral key pair, a nonce, a challenge
-and a session identifier; forming a first signed transcript comprising a
-domain identifier, a length-delimited tag, a sender identifier, a ring image
-binding an issuer-attested device public key, the ephemeral public key, the
-nonce, the challenge, a canonical encoding of metadata, and optionally a
-challenge response; receiving, by the receiver device, the first transcript,
-verifying an issuer signature on the ring image and a device signature on the
-first transcript, and forming a response signature over a canonical byte
-string comprising a response domain identifier, a hash of the first signed
-transcript, the challenge, a receiver identifier, a receiver ring image and
-the session identifier; forming a second signed transcript carrying the
-response signature; deriving, by each device, a shared secret from an
-ephemeral key agreement, a master key using a key derivation function with
-the session identifier as salt and a first domain string as info, a manifest
-key and a receipt key using further domain strings, and a per-chunk key for
-each chunk index using a per-chunk domain string together with the chunk
-index and total chunk count; sealing each plaintext chunk with an
-authenticated encryption algorithm under the respective per-chunk key, a
-deterministic nonce derived from the session identifier and the chunk index,
-and associated data comprising the session identifier, the sender public key,
-the receiver public key, a digest of a policy set, a hash of a filename, the
-chunk index and the total chunk count; forming a policy envelope comprising
-the policy set and a signature over a canonical encoding thereof, the
-envelope binding the session identifier, a ciphertext digest, a manifest
-message authentication code, a ciphertext size and a chunk count; forming the
-manifest message authentication code over the ciphertext digest, size and
-chunk count with the manifest key; transmitting the envelope and chunks;
-verifying, by the receiver, the envelope signature, a recomputed policy-set
-digest, the session binding, the policy predicates, the manifest message
-authentication code, and each chunk authentication tag before releasing
-plaintext; and destroying a per-package wrapping key upon a final permitted
-view.
+## 7. Illustrative claims (draft only; not legal claims; corrected for claim/code mismatches)
 
-**Dependent claim 2.** Wherein the policy set comprises a primary policy and
-a list of additional policies, and enforcement selects the first policy whose
-cryptographic recipient public key matches a viewer public key or whose
-wildcard recipient matches a viewer label.
+> **Warning:** these claims are illustrative only, describe the implementation
+> without asserting novelty, and are likely obvious/abstract under §101/§103.
+> They must not be filed as drafted. Corrections from the audit:
+> - claim 1 previously said the first transcript includes "optionally a
+>   challenge response" — code **forbids** a response in Tap1 (response is in
+>   Tap2). Removed below.
+> - claim 7 previously said absence of a valid attestation caps the score in
+>   core — not implemented: core trusts the signed boolean; the UI requires a
+>   valid TERA read and aborts if missing. Scoped below to the UI flow only;
+>   AOTBC is a sender-reported heuristic.
+> - claim 8 previously said "opens the decoy package" — code only
+>   exposes/filters the UI to the designated decoy (does not auto-open).
+>   Corrected below; orphan sweep covers `.slot` files, not orphan Keystore
+>   aliases with no file.
+> - claim 10 previously said the factory key is "held offline" and verifier
+>   builds contain "only the issuer public key" — no HSM/offline custody is
+>   implemented; the pinned issuer key derives from the public test seed;
+>   release assets contain public v1/v2 vector test seeds. Scoped below.
+> - "forward-secure" is not used; "time-lock" is defined as a signed
+>   timestamp predicate enforced by the cooperating app; "cryptographic
+>   erasure" is defined as deletion of the per-package Keystore wrapping key
+>   (crypto-erase style, not physical erase; plaintext viewer cache remains).
 
-**Dependent claim 3.** Wherein the policy predicates comprise a maximum view
-count, a not-before time, an expiry time, and a destruction mode that must
-equal cryptographic erasure; and wherein a future not-before time is accepted
-at receipt and enforced at view without consuming a view or destroying the
-keyslot.
+**Illustrative independent claim 1 (method).** A computer-implemented method
+for transferring a file between a sender device and a receiver device,
+comprising: generating, by the sender device, an ephemeral key pair, a nonce,
+a challenge and a session identifier; forming a first signed transcript
+comprising a domain identifier, a length-delimited tag, a sender identifier, a
+ring image binding an issuer-attested device public key, the ephemeral public
+key, the nonce, the challenge, and a canonical encoding of metadata (with no
+challenge response in the first transcript); receiving, by the receiver
+device, the first transcript, verifying an issuer signature on the ring image
+and a device signature on the first transcript, and forming a response
+signature over a canonical byte string comprising a response domain
+identifier, a hash of the first signed transcript, the challenge, a receiver
+identifier, a receiver ring image and the session identifier; forming a second
+signed transcript carrying the response signature; deriving, by each device,
+a shared secret from an ephemeral key agreement, a master key using a key
+derivation function with the session identifier as salt and a first domain
+string as info, a manifest key and a receipt key using further domain strings,
+and a per-chunk key for each chunk index using a per-chunk domain string
+together with the chunk index and total chunk count; sealing each plaintext
+chunk with an authenticated encryption algorithm under the respective
+per-chunk key, a deterministic nonce derived from the session identifier and
+the chunk index, and associated data comprising the session identifier, the
+sender public key, the receiver public key, a digest of a policy set, a hash
+of a filename, the chunk index and the total chunk count; forming a policy
+envelope comprising the policy set and a signature over a canonical encoding
+thereof, the envelope binding the session identifier, a ciphertext digest, a
+manifest message authentication code, a ciphertext size and a chunk count;
+forming the manifest message authentication code over the ciphertext digest,
+size and chunk count with the manifest key; transmitting the envelope and
+chunks; verifying, by the receiver, the envelope signature, a recomputed
+policy-set digest, the session binding, the policy predicates, the manifest
+message authentication code, and each chunk authentication tag before
+releasing plaintext; and deleting a per-package wrapping key upon a final
+permitted view.
 
-**Dependent claim 4.** Wherein the deterministic nonce consists of the first
-four bytes of the session identifier, a big-endian 32-bit chunk index, and
-four zero bytes.
+**Illustrative dependent claim 2.** Wherein the policy set comprises a
+primary policy and a list of additional policies, and enforcement selects the
+first policy whose cryptographic recipient public key matches a viewer public
+key or whose wildcard recipient matches a viewer label. (Note: wildcard +
+concrete label is label-only; additional recipients are core/vault-only in
+the current product flow.)
 
-**Dependent claim 5.** Wherein the associated data has the exact byte layout
-of `"LETHE:v2:AAD"` followed by session identifier (16), sender public key
-(32), receiver public key (32), policy digest (32), filename hash (32),
-big-endian chunk index (4) and total chunk count (4).
+**Illustrative dependent claim 3.** Wherein the policy predicates comprise a
+maximum view count, a not-before timestamp predicate, an expiry time, and a
+destruction mode that must equal a crypto-erase mode; and wherein a future
+not-before timestamp is accepted at receipt and applied at view by the
+cooperating application without consuming a view or deleting the keyslot
+before the predicate time (a signed timestamp predicate, not cryptographic
+time-lock).
 
-**Dependent claim 6.** Wherein a second NDEF MIME record on the ring tag
-comprises a version, owner identifier, ring hash prefix, monotonic counter
-and device signature over a domain-separated preimage; and wherein owner
+**Illustrative dependent claim 4.** Wherein the deterministic nonce consists
+of the first four bytes of the session identifier, a big-endian 32-bit chunk
+index, and four zero bytes.
+
+**Illustrative dependent claim 5.** Wherein the associated data has the exact
+byte layout of `"LETHE:v2:AAD"` followed by session identifier (16), sender
+public key (32), receiver public key (32), policy digest (32), filename hash
+(32), big-endian chunk index (4) and total chunk count (4).
+
+**Illustrative dependent claim 6.** Wherein a second NDEF MIME record on the
+ring tag comprises a version, owner identifier, ring hash prefix, counter and
+device signature over a domain-separated preimage; and wherein owner
 self-attestation requires the counter to equal a locally stored counter and
 increments it, while peer pinning requires the counter to be greater than or
-equal to a last-seen counter.
+equal to a last-seen counter (TOFU first contact; equal counters accepted;
+device-signed, not issuer-signed; not clone-proof).
 
-**Dependent claim 7.** Wherein the admission score is recomputed from signed
-tap duration, motion variance, retry count and attestation flag, compared to
-a signed trust score within a tolerance, rejected below a threshold, and
-excluded from the key derivation; wherein the metadata is mandatory; and
-wherein absence of a valid attestation record caps the score below the
-threshold.
+**Illustrative dependent claim 7 (UI-flow only).** Wherein a sender-reported
+admission heuristic score is recomputed from signed tap duration, motion
+variance, retry count and attestation flag, compared to a signed trust score
+within a tolerance, rejected below a threshold, and excluded from the key
+derivation; wherein the metadata is mandatory; and wherein the hardware UI
+flow requires a valid ring-counter record before pinning (it rejects the read
+if absent; core does not bind the attestation flag to that record). This is a
+sender-reported heuristic, not a security control.
 
-**Dependent claim 8.** Wherein a PIN vault stores PBKDF2-HMAC-SHA256
-verifiers for a real PIN and a duress PIN, evaluates both verifiers
-unconditionally, classifies the duress PIN with priority over the real PIN,
-and on duress destroys every real package keyslot except a single designated
-decoy including orphan keyslots, and opens the decoy package without
-releasing real keys.
+**Illustrative dependent claim 8.** Wherein a PIN vault stores
+PBKDF2-HMAC-SHA256 verifiers for a real PIN and a duress PIN, evaluates both
+verifiers unconditionally, classifies the duress PIN with priority over the
+real PIN, and on duress destroys every other package keyslot except a single
+designated decoy including orphan `.slot` files, and exposes only the decoy
+package without releasing real keys (does not auto-open the decoy).
 
-**Dependent claim 9.** Wherein verification of the flight comprises a
-pre-acceptance pass decrypting every chunk to a discard sink from a streamed
-file, and opening comprises writing decrypted chunks to a temporary sibling
-file, verifying all authentication tags and length constraints, and
+**Illustrative dependent claim 9.** Wherein verification of the flight
+comprises a pre-acceptance pass decrypting every chunk to a discard sink from
+a streamed file, and opening comprises writing decrypted chunks to a temporary
+sibling file, verifying all authentication tags and length constraints, and
 atomically renaming the temporary file only on success.
 
-**Dependent claim 10.** Wherein a factory issuer private key is held offline
-and verifier builds contain only the issuer public key and no factory private
-seed, the ring image being 128 bytes with a 64-byte issuer signature over the
-owner id, device public key and recovery hash.
+**Illustrative dependent claim 10 (scoped).** Wherein a verifier build
+contains a pinned issuer public key and no factory issuer private seed (debug
+builds contain a documented public test seed; the pinned POC issuer key
+derives from that public test seed and is not a trust anchor; release assets
+still contain public v1/v2 vector-fixture test seeds), the ring image being
+128 bytes with a 64-byte issuer signature over the owner id, device public
+key and recovery hash.
 
 ## 8. Enablement references (code and spec)
 
@@ -455,53 +573,71 @@ owner id, device public key and recovery hash.
 ## 9. Prior-art risks and mitigation
 
 1. **Authenticated encryption with AAD and per-chunk keys is well known**
-   (TLS, age, chunked AEAD). The likely distinguishing combination is the
-   *specific* AAD tuple (session + both device keys + policy digest + filename
-   hash + index + total) tied to a signed multi-policy envelope and ring
-   identity — counsel should assess whether this is merely an obvious
-   application of known AEAD practice.
-2. **NDEF records with counters** exist in anti-cloning/rollback literature
-   and NFC tag authentication. The delta is the two-record layout, device-key
-   signature over ring hash + counter, owner-equality vs peer-monotonic
-   rules, and coupling to an admission score threshold.
-3. **Duress PIN / decoy vaults** are known (e.g., plausible-deniability
-   storage). The delta is the specific combination with Keystore-wrapped
-   per-package keyslot destruction, single-designated-decoy invariant/orphan
-   sweep, constant-work classification and policy-bound flight; avoid
-   claiming duress PINs per se.
+   (Tink streaming AEAD `AES-GCM-HKDF-STREAMING`, age STREAM, libsodium
+   secretstream, TLS 1.3). The specific AAD tuple/byte layout is likely an
+   obvious application of known AEAD practice; policy digest + session
+   binding is standard signed-metadata + AAD composition.
+2. **Signed counters** exist in FIDO/WebAuthn `signCount`, TPM NV counters,
+   YubiKey counters, secure-element counters and NFC/NTAG215 anti-cloning
+   literature. The two-record NDEF layout and owner/peer rules are an
+   application convention; the tag is rewritable, TOFU first contact and
+   equal counters accepted, and TERA is device-signed, not issuer-attested.
+3. **Duress PIN / decoy vaults** are known (plausible-deniability storage).
+   The single-designated-decoy invariant/orphan `.slot` sweep and
+   Keystore-wrapping-key deletion are engineering hardening over known
+   crypto-shredding + duress/decoy art; procedural and not undetectable.
 4. **Domain-separated transcripts and full-transcript challenge responses**
-   are standard practice (SIGMA, Noise, TLS 1.3). Claiming them alone is
-   risky; treat them as dependent features of the overall construction.
-5. **Prior publication risk.** The v1 docs, STATUS, and any public repo
+   are standard practice (SIGMA, Noise, TLS 1.3). Claiming them alone is not
+   defensible.
+5. **Signed canonical JSON/capability tokens** are standard (JOSE/JWS, COSE,
+   PASETO, JCS RFC 8785, Macaroons/Biscuit).
+6. **Offline CA/certificate pinning and debug/test key splits** are standard
+   PKI/release practice; the POC's pinned issuer key derives from a public
+   test seed and is not a trust anchor; no HSM/offline custody is implemented.
+7. **Forward secrecy:** Signal Double Ratchet-style ratchets are known and
+   stronger; LETHE v2 has none (per-chunk HKDF only, masterKey retained) — do
+   not use "forward-secure".
+8. **Prior publication risk.** The v1 docs, STATUS, and any public repo
    commits may count as prior disclosure of v1 features. v2-specific
    features should be documented with dates and kept confidential until a
    provisional filing if patent protection is pursued.
-6. **Open-source/publication tension.** Conference submission/arXiv before
+9. **Open-source/publication tension.** Conference submission/arXiv before
    filing can destroy novelty in many jurisdictions. File a provisional (or
    at least complete an inventor disclosure and attorney review) **before**
    arXiv/paper submission, and check employer/university IP obligations.
 
 ## 10. Filing strategy note
 
-- Prepare an inventor disclosure listing the four candidate concepts in §6
-  and the specific v2 code/spec versions (commit hash) with dates.
-- Conduct a prior-art search covering: chunked AEAD with AAD policy binding;
-  NFC ring/tag rollback counters; duress PIN/decoy storage; offline
-  proximity transfer; LETHE v1 and cited works (Maarouf 2024, Darwish 2026,
-  Ember 2026, AirDrop/Quick Share, Signal).
-- Consider a **provisional application before arXiv/conference submission**
-  to secure a priority date; a provisional is not examined and does not
-  itself create enforceable rights, but establishes a filing date. Follow
-  with a non-provisional/PCT within 12 months if the prior-art search is
-  favourable.
-- Keep claim 1 focused on the concrete combination (policy-digest + session
-  + key binding in per-chunk AAD with FSKE/deterministic nonce; full-transcript
-  response; ring-counter TERA; duress branch) and use dependent claims for
-  variants; do not rely on "unhackable" or absolute security language.
-- Record inventorship (who contributed which mechanism) and check
+- **Recommended default: defensive publication**, not filing. Publish the
+  protocol spec, implementation, vectors, tests and limitations with a clear
+  date after checking employer/university IP obligations and confidentiality.
+- **Do not file the broad independent claim 1 as drafted.** It is an omnibus
+  combination of known primitives with high §101/§103 exposure and mixed-actor
+  method issues; several prior affirmative claims did not match code (see §7
+  corrections). A narrow provisional only makes sense if an attorney, after a
+  real prior-art search, identifies a specific narrow technical claim with a
+  concrete unexpected effect; a provisional is not examined and creates no
+  enforceable rights by itself.
+- Conduct a prior-art search covering at minimum: Tink streaming AEAD /
+  AES-GCM-HKDF-STREAMING; age STREAM; libsodium secretstream; TLS 1.3 record
+  protection; JOSE/JWS/COSE/PASETO/JCS; FIDO/WebAuthn signCount; TPM NV
+  monotonic counters; YubiKey counters; NFC NDEF/NTAG215 anti-cloning;
+  Android Keystore key deletion/crypto-shredding; duress PIN/decoy/hidden
+  volume prior art; offline CA/certificate pinning; Signal Double Ratchet;
+  LETHE v1/Maarouf 2024 and any Darwish 2026/Ember 2026 citations (verify).
+- Check public disclosure dates (repo commits, docs, any arXiv/paper
+  submission) and employer/university IP obligations.
+- If a provisional is pursued, scope it to a concrete narrow combination
+  only (policy-digest/session/key binding in per-chunk AAD with per-chunk
+  HKDF/deterministic nonce; full-transcript response; device-signed ring
+  counter; single-decoy invariant) and use dependent claims for variants; do
+  not rely on "unhackable", "relay-resistant", "formally verified",
+  "tamper-evident", "coercion-proof", "HSM/production custody",
+  "NIST-compliant", "hardware-backed", or "forward-secure" language.
+- Record inventorship (who contributed which element) and check
   ownership/assignment (institution/employer) before filing.
 - Do not publish v2-specific implementation details, this disclosure, or the
-  paper until counsel confirms the filing date is secured.
+  paper until counsel confirms any filing date is secured.
 
 ## 11. Disclaimer
 

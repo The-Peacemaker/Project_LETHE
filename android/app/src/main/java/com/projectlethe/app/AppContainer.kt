@@ -7,7 +7,9 @@ import com.projectlethe.app.data.DevLog
 import com.projectlethe.app.data.DevSettings
 import com.projectlethe.app.data.DeviceIdentity
 import com.projectlethe.app.data.IdentityStore
+import com.projectlethe.app.data.PocIssuer
 import com.projectlethe.app.data.ReplayStore
+import com.projectlethe.app.data.RevocationStore
 import com.projectlethe.app.data.RingStore
 import com.projectlethe.app.data.SealedKeySlotStore
 import com.projectlethe.app.data.TeraStore
@@ -31,7 +33,13 @@ class AppContainer(context: Context) {
         devLog.add(level, "device", message)
     }
     val identityStore = IdentityStore(appContext, logger)
-    val ringStore = RingStore(appContext, logger)
+    /** Signed issuer revocation list store (D-REVOKE); verified under the pinned issuer. */
+    val revocationStore = RevocationStore(appContext)
+    val ringStore = RingStore(
+        appContext,
+        logger,
+        revocationCheck = { ring -> revocationStore.isRevoked(ring) }
+    )
     val slotStore = SealedKeySlotStore(appContext, logger)
     val vaultStore = VaultStoreV2(appContext, slotStore, logger)
     val replayStore = ReplayStore(appContext)
@@ -54,11 +62,22 @@ class AppContainer(context: Context) {
         vaultStore.clearOpenedCache()
     }
 
+    /** Drop the cached device state so the next [device] re-checks ring revocation. */
+    @Synchronized
+    fun invalidateDeviceCache() {
+        cachedDevice = null
+    }
+
     @Synchronized
     fun device(): DeviceState {
         cachedDevice?.let { return it }
         val identity = identityStore.loadOrCreate()
         val ring = ringStore.getOrCreate(identity)
+        if (revocationStore.isRevoked(ring)) {
+            throw com.projectlethe.app.core.LetheException.RingError(
+                "This device ring is revoked by the signed revocation list. Import a replacement ring provisioned by the offline authority (issuer recover)."
+            )
+        }
         return DeviceState(identity, ring).also { cachedDevice = it }
     }
 
@@ -95,22 +114,36 @@ class AppContainer(context: Context) {
         return state
     }
 
+    /**
+     * Rotate the device identity. In factory builds a fresh ring is
+     * provisioned immediately. In verifier-only builds the stored ring is
+     * cleared and this returns the new identity WITHOUT throwing, so the
+     * recovery screen can show the new device public key and the import field
+     * for a factory-provisioned ring image.
+     */
     @Synchronized
-    fun resetIdentity(): DeviceState {
+    fun resetIdentity(): DeviceIdentity {
         val identity = identityStore.reset()
         // The old ring's TERA counters and replay memory belong to the old identity.
         teraStore.clear()
         replayStore.clear()
         vaultStore.clearOpenedCache()
+        ringStore.clear()
         cachedDevice = null
-        // Factory builds provision a fresh ring; verifier-only builds throw here
-        // and the UI sends the user to import a factory-provisioned ring image.
-        val ring = ringStore.reset(identity)
-        val state = DeviceState(identity, ring)
-        cachedDevice = state
-        devLog.add("WARN", "device", "Device identity rotated by user. Old ring invalidated; new ring provisioned. Existing packages keep their original sender binding.")
-        return state
+        if (PocIssuer.factoryMode) {
+            val ring = ringStore.reset(identity)
+            val state = DeviceState(identity, ring)
+            cachedDevice = state
+            devLog.add("WARN", "device", "Device identity rotated by user. Old ring invalidated; new ring provisioned. Existing packages keep their original sender binding.")
+        } else {
+            devLog.add("WARN", "device", "Device identity rotated by user. Old ring cleared; awaiting factory-provisioned ring import for the new device key.")
+        }
+        return identity
     }
+
+    /** Load or create the device identity without requiring a provisioned ring. */
+    @Synchronized
+    fun identityOnly(): DeviceIdentity = identityStore.loadOrCreate()
 
     /**
      * Import a factory-provisioned 128-byte ring image (256 hex chars or

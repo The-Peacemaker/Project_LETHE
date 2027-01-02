@@ -49,25 +49,44 @@ data class SessionKeysV2(
 object KeysV2 {
     fun newEphemeral(): X25519KeyPair = Crypto.generateX25519KeyPair()
 
-    /** Derive the three session keys from a 32-byte X25519 shared secret. */
-    fun derive(shared: ByteArray, sessionId: ByteArray): SessionKeysV2 {
+    /**
+     * Transient master key. Without an extra round this is the unchanged
+     * `HKDF(shared, sessionId, "LETHE:v2:master")`. With an AOTBC extra round
+     * the transcript hash is bound into the info string (v3 behavior):
+     * `HKDF(shared, sessionId, "LETHE:v3:master" || extraHash(32))`.
+     */
+    fun deriveMaster(shared: ByteArray, sessionId: ByteArray, extraHash: ByteArray? = null): ByteArray {
         if (shared.size != V2.KEY_BYTES) {
             throw LetheException.CryptoError("X25519 shared secret must be 32 bytes")
         }
         if (sessionId.size != V2.SESSION_ID_BYTES) {
             throw LetheException.CryptoError("session id must be 16 bytes")
         }
-        val master = Crypto.hkdfSha256(shared, sessionId, V2.MASTER_BYTES, V2.KEY_BYTES)
+        return Crypto.hkdfSha256(shared, sessionId, V3.masterInfo(extraHash), V2.KEY_BYTES)
+    }
+
+    /** Derive the three session keys from a 32-byte X25519 shared secret. */
+    fun derive(
+        shared: ByteArray,
+        sessionId: ByteArray,
+        extraHash: ByteArray? = null
+    ): SessionKeysV2 {
+        val master = deriveMaster(shared, sessionId, extraHash)
         val manifest = Crypto.hkdfSha256(master, sessionId, V2.MANIFEST_BYTES, V2.KEY_BYTES)
         val receipt = Crypto.hkdfSha256(master, sessionId, V2.RECEIPT_BYTES, V2.KEY_BYTES)
         return SessionKeysV2(master, manifest, receipt, sessionId.copyOf())
     }
 
     /** Convenience: X25519 agreement (zero checks enforced) then HKDF, wiping shared. */
-    fun derive(ephemeral: X25519KeyPair, peerPublicKey: ByteArray, sessionId: ByteArray): SessionKeysV2 {
+    fun derive(
+        ephemeral: X25519KeyPair,
+        peerPublicKey: ByteArray,
+        sessionId: ByteArray,
+        extraHash: ByteArray? = null
+    ): SessionKeysV2 {
         val shared = Crypto.x25519Shared(ephemeral.privateKey, peerPublicKey)
         return try {
-            derive(shared, sessionId)
+            derive(shared, sessionId, extraHash)
         } finally {
             wipe(shared)
         }

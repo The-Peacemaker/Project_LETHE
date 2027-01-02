@@ -8,6 +8,7 @@ import com.projectlethe.app.core.LetheException
 import com.projectlethe.app.core.v2.AotbcInput
 import com.projectlethe.app.core.v2.CoRDe
 import com.projectlethe.app.core.v2.PinClass
+import com.projectlethe.app.core.v2.SelfAttestAction
 import com.projectlethe.app.core.v2.TeraV2
 import com.projectlethe.app.core.toHex
 import com.projectlethe.app.core.v2.V2
@@ -322,5 +323,37 @@ class V2DataInstrumentationTest {
         // stopSampling is idempotent and safe when never started.
         collector.stopSampling()
         collector.stopSampling()
+    }
+
+    @Test
+    fun teraStoreRepairsInterruptedSelfAttestationAndRejectsTamper() {
+        val identity = softwareIdentity("tera-repair-device")
+        val ring = PocIssuer.provisionRing(identity.publicKey, "recovery-tera-repair")
+        val store = TeraStore(context)
+        store.setOwnCounter(ring, 0L)
+        val rec0 = TeraV2.createRecord(ring, identity, 0L)
+        val normal = TeraV2.checkSelfAttestForUpdate(rec0, ring, store.ownCounter(ring))
+        assertEquals(SelfAttestAction.INCREMENT, normal.action)
+        assertEquals(1L, normal.targetCounter)
+
+        // Simulate the tag write landing at counter 1 while local persistence stayed at 0.
+        val rec1 = TeraV2.createRecord(ring, identity, 1L)
+        val repair = TeraV2.checkSelfAttestForUpdate(rec1, ring, store.ownCounter(ring))
+        assertEquals(SelfAttestAction.REPAIR, repair.action)
+        assertEquals(1L, repair.targetCounter)
+        store.setOwnCounter(ring, repair.targetCounter)
+        assertEquals(1L, store.ownCounter(ring))
+
+        // After repair the next attest is a normal increment.
+        val next = TeraV2.checkSelfAttestForUpdate(rec1, ring, store.ownCounter(ring))
+        assertEquals(SelfAttestAction.INCREMENT, next.action)
+        assertEquals(2L, next.targetCounter)
+
+        // Counter > local+1 fails closed as tamper.
+        val rec3 = TeraV2.createRecord(ring, identity, 3L)
+        val tamper = assertThrows(LetheException.RingError::class.java) {
+            TeraV2.checkSelfAttestForUpdate(rec3, ring, store.ownCounter(ring))
+        }
+        assertTrue(tamper.message?.contains("tamper") == true)
     }
 }

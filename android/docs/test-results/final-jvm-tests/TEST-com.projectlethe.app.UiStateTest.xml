@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.projectlethe.app.UiStateTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2027-01-01T19:46:27" hostname="BENEDICT_LAP" time="0.015">
+  <properties/>
+  <testcase name="transferUiTracksExtraVerificationRoundAndOwnTeraAttestation" classname="com.projectlethe.app.UiStateTest" time="0.005"/>
+  <testcase name="duressUnlockShowsOnlyDesignatedDecoy" classname="com.projectlethe.app.UiStateTest" time="0.008"/>
+  <testcase name="normalUnlockedAndDisabledVaultShowAllPackages" classname="com.projectlethe.app.UiStateTest" time="0.001"/>
+  <testcase name="lockedCoRDeVaultHidesAllPackageMetadata" classname="com.projectlethe.app.UiStateTest" time="0.0"/>
+  <testcase name="revocationStatusDefaultsAndCorruptStateAreExplicit" classname="com.projectlethe.app.UiStateTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

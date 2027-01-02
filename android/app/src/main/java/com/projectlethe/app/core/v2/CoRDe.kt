@@ -141,6 +141,18 @@ object CoRDe {
     const val DEFAULT_ITERATIONS = 120000
     const val SALT_BYTES = 16
     const val HASH_BYTES = 32
+    const val MIN_PIN_LENGTH = 6
+
+    /** Reject empty, too-short and trivial (single repeated character) PINs. */
+    fun validatePin(pin: String, label: String = "PIN") {
+        if (pin.isEmpty()) throw LetheException.AccessError("$label must not be empty")
+        if (pin.length < MIN_PIN_LENGTH) {
+            throw LetheException.AccessError("$label must be at least $MIN_PIN_LENGTH characters")
+        }
+        if (pin.all { it == pin[0] }) {
+            throw LetheException.AccessError("$label must not be all the same character")
+        }
+    }
 
     fun pbkdf2(pin: String, salt: ByteArray, iterations: Int): ByteArray {
         if (salt.size != SALT_BYTES) throw LetheException.AccessError("PIN salt must be 16 bytes")
@@ -191,6 +203,8 @@ object CoRDe {
         if (realPin == duressPin) {
             throw LetheException.AccessError("duress PIN must differ from the real PIN")
         }
+        validatePin(realPin, "real PIN")
+        validatePin(duressPin, "duress PIN")
         if (decoyId.isBlank()) throw LetheException.AccessError("CoRDe requires a designated decoy package")
         if (iterations < 1) throw LetheException.AccessError("PBKDF2 iterations must be >= 1")
         val realSalt = saltSource()

@@ -67,6 +67,8 @@ private val TRANSFER_NOT_BEFORE = listOf(
 )
 private val TRANSFER_VIEWS = listOf(1, 2, 3, 5)
 
+private enum class NfcPurpose { PIN_PEER, EXTRA_TAP, ATTEST_OWN }
+
 @Composable
 fun TransferScreen(
     ui: LetheUiState,
@@ -77,8 +79,8 @@ fun TransferScreen(
     val transfer = ui.transfer
     val ownRing = ui.ring
 
-    var showNfc by remember { mutableStateOf(false) }
-    var pickedLabel by remember { mutableStateOf("lethe-brief.txt") }
+    var nfcPurpose by remember { mutableStateOf<NfcPurpose?>(null) }
+    var pickedLabel by rememberSaveable { mutableStateOf("lethe-brief.txt") }
     var maxViews by rememberSaveable { mutableIntStateOf(1) }
     var expiryIndex by rememberSaveable { mutableIntStateOf(0) }
     var notBeforeIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -137,23 +139,36 @@ fun TransferScreen(
         viewModel.setTransferPolicy(maxViews, TRANSFER_EXPIRY[expiryIndex].second, TRANSFER_NOT_BEFORE[notBeforeIndex].second, note)
     }
 
-    if (showNfc && ownRing != null) {
+    val activePurpose = nfcPurpose
+    if (activePurpose != null && ownRing != null) {
+        val mode = when (activePurpose) {
+            NfcPurpose.PIN_PEER, NfcPurpose.EXTRA_TAP -> NfcMode.READ_PEER
+            NfcPurpose.ATTEST_OWN -> NfcMode.ATTEST_OWN
+        }
+        val onPeerRead: ((com.projectlethe.app.data.NfcRingRead, com.projectlethe.app.core.v2.AotbcInput, Double, Int) -> Unit)? =
+            if (mode == NfcMode.READ_PEER) {
+                { read, aotbc, _, _ ->
+                    val payload = read.teraPayload
+                    if (payload != null) {
+                        when (activePurpose) {
+                            NfcPurpose.PIN_PEER -> viewModel.pinPeerRingV2(read.ring, payload, aotbc)
+                            NfcPurpose.EXTRA_TAP -> viewModel.recordExtraAotbc(read.ring, payload, aotbc)
+                            NfcPurpose.ATTEST_OWN -> Unit
+                        }
+                        nfcPurpose = null
+                    } else {
+                        viewModel.logNfcEvent("ERROR", "NFC read returned no TERA payload; refusing to accept the ring read")
+                    }
+                }
+            } else null
         NfcRingScreen(
-            mode = NfcMode.READ_PEER,
+            mode = mode,
             currentRing = ownRing,
             viewModel = viewModel,
             identity = ui.identity,
-            onBack = { showNfc = false },
+            onBack = { nfcPurpose = null },
             onLog = viewModel::logNfcEvent,
-            onPeerRead = { read, aotbc, _, _ ->
-                val payload = read.teraPayload
-                if (payload != null) {
-                    viewModel.pinPeerRingV2(read.ring, payload, aotbc)
-                    showNfc = false
-                } else {
-                    viewModel.logNfcEvent("ERROR", "NFC read returned no TERA payload; refusing to pin the peer ring")
-                }
-            }
+            onPeerRead = onPeerRead
         )
         return
     }
@@ -170,7 +185,7 @@ fun TransferScreen(
                 Text("Real end-to-end transfer", style = MaterialTheme.typography.headlineMedium, color = LetheText)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Each phone reads the OTHER phone's physical NTAG215 ring + TERA record over NFC first and measures AOTBC from the tap. That ring is pinned as the expected peer identity. The peer link carries the signed v2 Tap1/Tap2, the signed PCCP v2 envelope and the FSKE/AES-256-GCM ciphertext; the receiver stores the package under its own wrapped KeySlot and destroys it after its permitted views.",
+                    "Each phone reads the OTHER phone's physical NTAG215 ring + TERA record over NFC first and measures AOTBC from the tap. That ring is pinned as the expected peer identity and checked against the signed revocation list. Each phone then self-attests its OWN ring so every signed Tap1/Tap2 carries a fresh signed per-tap TERA counter above the peer's pinned baseline. A valid score below 0.70 triggers a signed extra verification round with a second NFC tap; hard-gate failures are rejected immediately. The peer link carries the signed taps, the signed PCCP envelope and the FSKE-ratchet/AES-256-GCM ciphertext; the receiver stores the package under its own wrapped KeySlot and destroys it after its permitted views.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LetheMuted
                 )
@@ -204,14 +219,14 @@ fun TransferScreen(
                 SectionLabel("2 · Pin the other phone's ring + TERA")
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Tap the OTHER phone's ring to the back of this phone. The ring image is checked against the pinned issuer, the TERA counter is verified against the last-seen counter for that ring (rollback/clone rejection), and the tap measures AOTBC. Names are labels only; the ring's device key is the identity.",
+                    "Tap the OTHER phone's ring to the back of this phone. The ring image is checked against the pinned issuer and the signed revocation list, the TERA counter is verified against the last-seen counter for that ring (rollback/clone rejection), and the tap measures AOTBC. Hard-gate failures (attestation false, tap_ms outside 50–5000, motion_var > 0.5, retries > 3) reject immediately; a valid score below 0.70 requires a second NFC verification tap. Names are labels only; the ring's device key is the identity.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted
                 )
                 Spacer(Modifier.height(10.dp))
                 if (ownRing != null) {
                     Button(
-                        onClick = { showNfc = true },
+                        onClick = { nfcPurpose = NfcPurpose.PIN_PEER },
                         enabled = !transfer.running,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp)
@@ -258,7 +273,7 @@ fun TransferScreen(
                         if (score != null && score < V2.AOTBC_MIN) {
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "Score is below the ${V2.AOTBC_MIN} admission gate — re-read the ring with a steady tap before starting a transfer.",
+                                "Valid hard gates but score is below ${V2.AOTBC_MIN}: a signed extra verification round is required. Take the second verification tap (NFC) before starting.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LetheAmber
                             )
@@ -271,6 +286,81 @@ fun TransferScreen(
                             color = LetheAmber
                         )
                     }
+                    if (transfer.extraRequired) {
+                        Spacer(Modifier.height(10.dp))
+                        val extra = transfer.extraAotbc
+                        val extraScore = transfer.extraAotbcScore
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (extra == null) {
+                                StatusChip("Extra tap required", LetheAmber)
+                            } else {
+                                StatusChip(
+                                    "Extra AOTBC ${String.format(Locale.US, "%.3f", extraScore ?: 0.0)}",
+                                    if ((extraScore ?: 0.0) >= V2.AOTBC_MIN) LetheTeal else LetheAmber
+                                )
+                                transfer.extraTeraCounter?.let { StatusChip("TERA #$it", LetheBlue) }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = { nfcPurpose = NfcPurpose.EXTRA_TAP },
+                            enabled = !transfer.running,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Icon(Icons.Rounded.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (extra == null) "Second verification tap (NFC)" else "Repeat second verification tap (NFC)")
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "The extra tap re-reads the SAME pinned ring and records a fresh measured AOTBC input (>= 0.70, hard gates enforced). It is bound into the signed extra round and the session keys; it is a liveness/freshness control, not a physical-distance or clone proof.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LetheMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "own-tera") {
+            LetheCard {
+                SectionLabel("Own ring TERA · per-tap proof")
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusChip("Own TERA #${ui.teraCounter}", LetheBlue)
+                    if (transfer.peerRing != null) {
+                        StatusChip(
+                            if (transfer.ownAttestedSincePin) "Attested since pin" else "Not attested since pin",
+                            if (transfer.ownAttestedSincePin) LetheTeal else LetheAmber
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Every signed Tap1/Tap2 carries meta.tera with this phone's current TERA counter and a device-signed 105-byte record. After both phones have read each other's ring, attest this phone's ring once: the tag counter is incremented and read back, so your tap counter is above the baseline the other phone pinned (otherwise the peer rejects it fail-closed).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LetheMuted
+                )
+                if (transfer.peerRing != null && !transfer.ownAttestedSincePin) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Own ring not yet attested since pinning — the other phone will reject a stale per-tap TERA counter unless you attest this phone's ring now (and it attests its own ring too).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LetheAmber
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { nfcPurpose = NfcPurpose.ATTEST_OWN },
+                    enabled = ownRing != null && !transfer.running,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, LetheOutline)
+                ) {
+                    Icon(Icons.Rounded.Nfc, contentDescription = null, tint = LetheTeal, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Attest own ring for this transfer", color = LetheText)
                 }
             }
         }
@@ -337,13 +427,13 @@ fun TransferScreen(
                     Spacer(Modifier.height(10.dp))
                     TextButton(onClick = { showAdvancedPolicy = !showAdvancedPolicy }) {
                         Text(
-                            if (showAdvancedPolicy) "Hide additional recipient policies" else "Advanced: add additional recipient policies (multi-policy)",
+                            if (showAdvancedPolicy) "Hide additional recipient policies" else "Advanced: add additional recipient policies (carried/signed; not selectable on the peer phone)",
                             color = LetheBlue
                         )
                     }
                     if (showAdvancedPolicy) {
                         Text(
-                            "Additional policies target specific recipient device public keys (64 hex). Enforcement selects the first policy whose recipient_pub matches the viewer device key.",
+                            "Additional policies target specific recipient device public keys (64 hex) and are carried/signed in the PCCP v2 envelope. In this two-phone flow the primary policy bound to the pinned peer key is always selected; additional policies are not selectable on the peer phone (core/test-reachable multi-policy).",
                             style = MaterialTheme.typography.bodySmall,
                             color = LetheMuted
                         )
@@ -483,10 +573,11 @@ fun TransferScreen(
                         }
                         OutlinedButton(
                             onClick = { withP2pPermission { viewModel.discoverWifiPeers() } },
-                            enabled = transfer.peerRing != null && !transfer.running,
+                            enabled = transfer.peerRing != null &&
+                                (!transfer.running || transfer.stage == TransferStage.WAITING),
                             modifier = Modifier.weight(1.35f),
                             shape = RoundedCornerShape(16.dp)
-                        ) { Text("Find host phone") }
+                        ) { Text(if (transfer.running && transfer.stage == TransferStage.WAITING) "Refresh host list" else "Find host phone") }
                     }
                     if (transfer.peers.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
@@ -613,6 +704,7 @@ fun TransferScreen(
                         InfoRow(label = "Not before", value = formatNotBefore(sent.notBefore, System.currentTimeMillis() / 1000L))
                         InfoRow(label = "Expiry", value = formatExpiry(sent.expiresAt, System.currentTimeMillis() / 1000L))
                         InfoRow(label = "Transfer", value = "${sent.transferMs} ms")
+                        if (sent.extraUsed) InfoRow(label = "AOTBC extra round", value = "verified (signed)", valueColor = LetheTeal)
                         InfoRow(label = "Manifest digest", value = shortHex(sent.manifestDigestHex, 20, 8), mono = true, valueColor = LetheBlue)
                         InfoRow(label = "Manifest MAC", value = shortHex(sent.manifestMacHex, 20, 8), mono = true, valueColor = LetheBlue)
                         InfoRow(label = "Session id", value = sent.sessionIdHex, mono = true)
@@ -630,8 +722,8 @@ fun TransferScreen(
                         InfoRow(label = "Sender signed id", value = received.senderName)
                         InfoRow(label = "Sender / peer key", value = shortHex(received.senderDevicePubHex, 20, 8), mono = true, valueColor = LetheBlue)
                         InfoRow(label = "Ciphertext", value = "${formatBytes(received.ciphertextBytes)} · ${received.chunkCount} v2 frames")
-                        InfoRow(label = "MIME (hint)", value = received.mimeType ?: "(not supplied)")
-                        InfoRow(label = "Original (hint)", value = formatBytes(received.originalBytes))
+                        InfoRow(label = "MIME (unverified hint)", value = received.mimeType ?: "(not supplied)")
+                        InfoRow(label = "Original (unverified hint)", value = formatBytes(received.originalBytes))
                         InfoRow(label = "Manifest digest", value = shortHex(received.manifestDigestHex, 20, 8), mono = true, valueColor = LetheBlue)
                         InfoRow(label = "Manifest MAC", value = shortHex(received.manifestMacHex, 20, 8), mono = true, valueColor = LetheBlue)
                         InfoRow(label = "Session id", value = received.sessionIdHex, mono = true)
@@ -642,13 +734,14 @@ fun TransferScreen(
                         InfoRow(label = "Destruction", value = received.destruction)
                         InfoRow(label = "Note", value = received.note.ifBlank { "(none)" })
                         InfoRow(label = "Transfer", value = "${received.transferMs} ms")
+                        if (received.extraUsed) InfoRow(label = "AOTBC extra round", value = "verified (signed)", valueColor = LetheTeal)
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             StatusChip("Pre-accept verified", LetheTeal)
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Pre-accept verified: envelope signature + sender pin + manifest MAC + ciphertext digest + every GCM tag (discard-sink pass). MIME and original size are transport hints; filename comes from the signed envelope.",
+                            "Pre-accept verified: envelope signature + sender pin + manifest MAC + ciphertext digest + every GCM tag (discard-sink pass). MIME type and original size are unverified transport hints, not trusted or displayed as verified; filename comes from the signed envelope.",
                             style = MaterialTheme.typography.bodySmall,
                             color = LetheMuted
                         )
@@ -721,14 +814,14 @@ fun TransferScreen(
                 SectionLabel("Read this first")
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Real two-phone v2 transport: TCP over Wi-Fi Direct or a shared Wi-Fi/hotspot carries signed v2 taps, the signed PCCP v2 envelope and FSKE/AES-256-GCM frames. The peer pin is a physical NTAG215 ring + TERA read over NFC with a measured AOTBC admission score; there is no paste fallback in this product flow. The issuer is split: debug builds are factory-enabled with the documented test seed, release builds are verifier-only. This is a research prototype, not formally verified; device compromise, relay/distance attacks, side channels and coercion (beyond CoRDe's duress PIN + pre-designated decoy) are out of scope.",
+                    "Real two-phone transport: TCP over Wi-Fi Direct or a shared Wi-Fi/hotspot carries signed taps (each with a signed per-tap TERA proof), the signed PCCP envelope and FSKE-ratchet/AES-256-GCM frames. The peer pin is a physical NTAG215 ring + TERA read over NFC checked against the signed revocation list, with a device-reported AOTBC admission heuristic: hard-gate failures reject immediately, and a valid score below 0.70 requires a signed extra verification round with a second NFC tap. The extra round and per-tap counters are liveness/freshness and transcript-binding controls, not physical-distance or clone proofs. Release builds require a hardware-backed Keystore identity (API 33+ TEE/StrongBox Ed25519) and a real biometric/device-credential prompt before signing; revocation is enforced only by verifiers holding the current signed list. This is a research prototype, not formally verified; device compromise, relay/distance attacks, side channels and coercion (beyond the optional two-PIN vault lock with a reserved package) are out of scope.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusChip("Real v2 socket flight", LetheTeal)
-                    StatusChip("NFC ring + TERA + AOTBC", LetheBlue)
+                    StatusChip("Real socket flight", LetheTeal)
+                    StatusChip("Per-tap TERA + extra round", LetheBlue)
                 }
             }
         }

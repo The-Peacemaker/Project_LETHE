@@ -16,6 +16,11 @@ Commands:
   provision  Sign a device provisioning request into a 128-byte ring image.
   verify     Verify a ring image against an issuer public key.
   request    Build a provisioning request from a device public key.
+  revoke     Append/update a signed revocation entry (monotonic epoch).
+  verify-revocations  Strictly verify a signed revocation list.
+  show-revocations    Print a signed revocation list and its entries.
+  recover    Issuer-mediated recovery: mint a replacement ring for a new
+             device key after verifying the old ring and recovery code.
 
 The debug factory key shipped in the Android debug build (NOT a production
 secret) is in `factory_test_key.json`; release/verifier builds pin only its
@@ -28,8 +33,10 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
+import time
 from pathlib import Path
 
 try:
@@ -38,6 +45,30 @@ try:
 except Exception as exc:  # pragma: no cover
     sys.stderr.write("cryptography is required: python -m pip install cryptography\n")
     raise SystemExit(2) from exc
+
+try:
+    from revocation import (
+        RecoveryError,
+        RevocationError,
+        RevocationList,
+        append_revocation,
+        issuer_pub_from_seed,
+        parse_revocation_list,
+        recover_ring,
+        unpack_ring,
+    )
+except ImportError:  # pragma: no cover - imported as package rather than script
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from revocation import (
+        RecoveryError,
+        RevocationError,
+        RevocationList,
+        append_revocation,
+        issuer_pub_from_seed,
+        parse_revocation_list,
+        recover_ring,
+        unpack_ring,
+    )
 
 OWNER_BYTES = 16
 PUB_BYTES = 32
@@ -183,6 +214,230 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+_HEX_LOWER = {16: re.compile(r"^[0-9a-f]{32}$"), 32: re.compile(r"^[0-9a-f]{64}$")}
+
+
+def _parse_hex_arg(value: str, name: str, nbytes: int) -> bytes:
+    text = (value or "").strip()
+    pattern = _HEX_LOWER[nbytes]
+    if not pattern.fullmatch(text):
+        raise RevocationError(
+            f"{name} must be {nbytes} bytes of lowercase hex ({nbytes * 2} chars)"
+        )
+    return bytes.fromhex(text)
+
+
+def _read_text(path: str) -> str:
+    return Path(path).read_text(encoding="utf-8")
+
+
+def _load_previous(path: str | None, issuer_pub: bytes) -> RevocationList | None:
+    if not path:
+        return None
+    # Strict parse: verifies signature and pins embedded issuer_pub to our key.
+    return parse_revocation_list(
+        _read_text(path), expected_issuer_pub=issuer_pub, verify=True
+    )
+
+
+def _revocation_summary(out: str, rev: RevocationList) -> dict:
+    return {
+        "out": out,
+        "issuer_pub": rev.issuer_pub.hex(),
+        "epoch": rev.epoch,
+        "issued_at": rev.issued_at,
+        "entries": len(rev.entries),
+        "list_hash": rev.list_hash(),
+    }
+
+
+def cmd_revoke(args: argparse.Namespace) -> int:
+    seed = _load_seed(args.key)
+    issuer_pub = issuer_pub_from_seed(seed)
+    previous = _load_previous(args.in_path, issuer_pub)
+
+    device_pub: bytes | None = None
+    owner_id: bytes | None = None
+    if args.ring_file:
+        ring_raw = bytes.fromhex(_read_text(args.ring_file).strip())
+        ring = unpack_ring(ring_raw)
+        device_pub = ring.device_pub
+        owner_id = ring.owner_id
+        if args.device_pub:
+            supplied = _parse_hex_arg(args.device_pub, "device-pub", PUB_BYTES)
+            if supplied != device_pub:
+                raise RevocationError("--device-pub does not match --ring-file")
+        if args.owner_id:
+            supplied_owner = _parse_hex_arg(args.owner_id, "owner-id", OWNER_BYTES)
+            if supplied_owner != owner_id:
+                raise RevocationError("--owner-id does not match --ring-file")
+    else:
+        if not args.device_pub or not args.owner_id:
+            raise RevocationError(
+                "provide --ring-file or both --device-pub and --owner-id"
+            )
+        device_pub = _parse_hex_arg(args.device_pub, "device-pub", PUB_BYTES)
+        owner_id = _parse_hex_arg(args.owner_id, "owner-id", OWNER_BYTES)
+
+    existing = previous.entry_for_device(device_pub) if previous is not None else None
+    if args.reason is not None:
+        reason = args.reason
+    elif existing is not None:
+        reason = existing.reason
+    else:
+        reason = "lost"
+    issued_at = args.issued_at if args.issued_at is not None else int(time.time())
+    revoked_at = args.revoked_at if args.revoked_at is not None else issued_at
+    rev = append_revocation(
+        previous,
+        seed,
+        owner_id,
+        device_pub,
+        reason,
+        revoked_at,
+        epoch=args.epoch,
+        issued_at=issued_at,
+    )
+    out_path = Path(args.out)
+    out_path.write_text(rev.to_pretty_json(), encoding="utf-8")
+    summary = _revocation_summary(str(out_path), rev)
+    summary.update(
+        {
+            "device_pub": device_pub.hex(),
+            "owner_id": owner_id.hex(),
+            "reason": reason,
+        }
+    )
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_verify_revocations(args: argparse.Namespace) -> int:
+    try:
+        pub = _parse_hex_arg(args.pub, "pub", PUB_BYTES)
+        rev = parse_revocation_list(
+            _read_text(args.file), expected_issuer_pub=pub, verify=True
+        )
+    except (RevocationError, ValueError, OSError) as exc:
+        print(json.dumps({"valid": False, "error": str(exc)}, indent=2))
+        return 1
+    print(
+        json.dumps(
+            {
+                "valid": True,
+                "issuer_pub": rev.issuer_pub.hex(),
+                "epoch": rev.epoch,
+                "issued_at": rev.issued_at,
+                "entries": len(rev.entries),
+                "list_hash": rev.list_hash(),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def cmd_show_revocations(args: argparse.Namespace) -> int:
+    try:
+        rev = parse_revocation_list(_read_text(args.file), verify=True)
+    except (RevocationError, ValueError, OSError) as exc:
+        print(json.dumps({"valid": False, "error": str(exc)}, indent=2))
+        return 1
+    print(
+        json.dumps(
+            {
+                "valid": True,
+                "issuer_pub": rev.issuer_pub.hex(),
+                "epoch": rev.epoch,
+                "issued_at": rev.issued_at,
+                "entries": [entry.to_map() for entry in rev.entries],
+                "list_hash": rev.list_hash(),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _resolve_ring_hex(old_ring: str, old_ring_file: str | None) -> str:
+    if old_ring_file:
+        return _read_text(old_ring_file).strip()
+    value = (old_ring or "").strip()
+    if not value:
+        raise RecoveryError("provide --old-ring <hex|file> or --old-ring-file <path>")
+    if re.fullmatch(r"[0-9a-fA-F]+", value):
+        return value
+    path = Path(value)
+    if path.is_file():
+        return path.read_text(encoding="utf-8").strip()
+    raise RecoveryError("--old-ring must be a hex ring image or an existing file path")
+
+
+def cmd_recover(args: argparse.Namespace) -> int:
+    seed = _load_seed(args.key)
+    issuer_pub = issuer_pub_from_seed(seed)
+    old_ring_hex = _resolve_ring_hex(args.old_ring, args.old_ring_file)
+    try:
+        old_ring = bytes.fromhex(old_ring_hex)
+    except ValueError as exc:
+        raise RecoveryError(f"old ring is not valid hex: {exc}") from exc
+    new_device_pub = _parse_hex_arg(args.new_device_pub, "new-device-pub", PUB_BYTES)
+    owner_id = (
+        _parse_hex_arg(args.owner_id, "owner-id", OWNER_BYTES)
+        if args.owner_id
+        else None
+    )
+    if args.revocations_out and not args.revoke_old:
+        raise RecoveryError("--revocations-out requires --revoke-old")
+    if args.in_path and not args.revoke_old:
+        raise RecoveryError("--in requires --revoke-old")
+    previous = (
+        _load_previous(args.in_path, issuer_pub) if args.revoke_old else None
+    )
+    result = recover_ring(
+        seed,
+        old_ring,
+        args.recovery_code,
+        new_device_pub,
+        owner_id=owner_id,
+        revoke_old=args.revoke_old,
+        previous=previous,
+        epoch=args.epoch if args.revoke_old else None,
+        issued_at=args.issued_at if args.revoke_old else None,
+        revoked_at=args.revoked_at if args.revoke_old else None,
+    )
+    if args.out:
+        Path(args.out).write_text(result.ring_image.hex() + "\n", encoding="utf-8")
+    revocations_map = None
+    if result.revocation_list is not None:
+        revocations_map = result.revocation_list.to_transport_map()
+        if args.revocations_out:
+            Path(args.revocations_out).write_text(
+                result.revocation_list.to_pretty_json(), encoding="utf-8"
+            )
+    output = {
+        "owner_id_hex": result.owner_id.hex(),
+        "device_pub_hex": result.device_pub.hex(),
+        "old_device_pub_hex": result.old_device_pub.hex(),
+        "recovery_hash_hex": result.recovery_hash.hex(),
+        "issuer_public_key_hex": result.issuer_pub.hex(),
+        "issuer_signature_hex": result.signature.hex(),
+        "ring_image_hex": result.ring_image.hex(),
+        "ring_image_base64": base64.b64encode(result.ring_image).decode("ascii"),
+        "ring_bytes": len(result.ring_image),
+        "revocations": revocations_map,
+    }
+    if result.revocation_list is not None:
+        output["revocations_epoch"] = result.revocation_list.epoch
+        output["revocations_list_hash"] = result.revocation_list.list_hash()
+    if args.revocations_out:
+        output["revocations_out"] = str(args.revocations_out)
+    print(json.dumps(output, indent=2, sort_keys=True))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="LETHE v2 offline factory issuer CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -215,12 +470,64 @@ def build_parser() -> argparse.ArgumentParser:
     ver.add_argument("--ring", default="")
     ver.add_argument("--ring-file")
     ver.set_defaults(func=cmd_verify)
+
+    rev = sub.add_parser(
+        "revoke", help="append/update a signed revocation list entry"
+    )
+    rev.add_argument("--key", required=True)
+    rev.add_argument("--device-pub")
+    rev.add_argument("--owner-id")
+    rev.add_argument("--ring-file")
+    rev.add_argument(
+        "--reason", choices=("lost", "compromised", "recovered"), default=None
+    )
+    rev.add_argument("--epoch", type=int)
+    rev.add_argument("--issued-at", type=int)
+    rev.add_argument("--revoked-at", type=int)
+    rev.add_argument("--in", dest="in_path", default=None)
+    rev.add_argument("--out", required=True)
+    rev.set_defaults(func=cmd_revoke)
+
+    vrev = sub.add_parser(
+        "verify-revocations", help="strictly verify a signed revocation list"
+    )
+    vrev.add_argument("--pub", required=True)
+    vrev.add_argument("--file", required=True)
+    vrev.set_defaults(func=cmd_verify_revocations)
+
+    srev = sub.add_parser(
+        "show-revocations", help="show a signed revocation list and entries"
+    )
+    srev.add_argument("--file", required=True)
+    srev.set_defaults(func=cmd_show_revocations)
+
+    rec = sub.add_parser(
+        "recover", help="issuer-mediated recovery: mint a replacement ring"
+    )
+    rec.add_argument("--key", required=True)
+    rec.add_argument("--old-ring", default="")
+    rec.add_argument("--old-ring-file")
+    rec.add_argument("--recovery-code", required=True)
+    rec.add_argument("--new-device-pub", required=True)
+    rec.add_argument("--owner-id")
+    rec.add_argument("--revoke-old", action="store_true")
+    rec.add_argument("--in", dest="in_path", default=None)
+    rec.add_argument("--epoch", type=int)
+    rec.add_argument("--issued-at", type=int)
+    rec.add_argument("--revoked-at", type=int)
+    rec.add_argument("--out")
+    rec.add_argument("--revocations-out")
+    rec.set_defaults(func=cmd_recover)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (RevocationError, ValueError, OSError) as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 1
 
 
 if __name__ == "__main__":

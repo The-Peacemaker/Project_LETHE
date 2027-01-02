@@ -53,6 +53,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.projectlethe.app.core.Ring
 import com.projectlethe.app.core.toHex
 import com.projectlethe.app.core.v2.AotbcInput
+import com.projectlethe.app.core.v2.SelfAttestAction
 import com.projectlethe.app.core.v2.TeraV2
 import com.projectlethe.app.core.v2.V2
 import com.projectlethe.app.data.AotbcCollector
@@ -256,40 +257,59 @@ fun NfcRingScreen(
                             NfcMode.WRITE_OWN -> {
                                 val signer = identity
                                     ?: throw IOException("No device identity is available to sign the TERA record")
-                                val counter = withContext(Dispatchers.IO) {
+                                if (!viewModel.ensureSigningAuth(
+                                        "Authenticate to sign LETHE ring record",
+                                        "Confirm you are the device owner"
+                                    )
+                                ) {
+                                    throw IOException("Authentication required to sign the TERA ring record")
+                                }
+                                val (counter, writeResult) = withContext(Dispatchers.IO) {
                                     val tera = viewModel.teraStore
                                     val own = tera.ownCounter(currentRing)
                                     val payload = TeraV2.createRecord(currentRing, signer, own)
-                                    NfcRing.writeV2(tag, currentRing, PocIssuer.publicKey, payload)
-                                    val verify = NfcRing.readV2(tag, PocIssuer.publicKey, requireTera = true)
-                                    val verified = verify.teraRecord
-                                        ?: throw IOException("Read-back did not contain a TERA record")
-                                    if (verified.counter != own) {
-                                        throw IOException("Read-back TERA counter ${verified.counter} does not match written $own")
-                                    }
-                                    if (!verify.ring.pack().contentEquals(currentRing.pack())) {
-                                        throw IOException("Read-back ring image does not match this device's ring")
-                                    }
-                                    own
+                                    // writeV2 performs the strict byte-for-byte read-back
+                                    // on already NDEF-formatted tags; no duplicate read.
+                                    val result = NfcRing.writeV2(tag, currentRing, PocIssuer.publicKey, payload)
+                                    own to result
                                 }
                                 localOwnCounter = counter
                                 scannedRing = currentRing
                                 scannedTeraCounter = counter
                                 scannedIsThisDevice = true
                                 success = true
-                                detail = "Wrote 2 NDEF MIME records (ring 128 B + TERA 105 B, counter $counter) and verified by read-back: " +
-                                    "owner ${currentRing.ownerId.toHex().take(16)}…, issuer seal and TERA signature valid."
-                                instruction = "Ring + TERA written and read-back verified. Close this screen."
-                                onLog(
-                                    "INFO",
-                                    "NFC ring + TERA written and read-back verified: ring ${Ring.NDEF_MIME_TYPE}, TERA ${V2.TERA_MIME}, counter $counter"
-                                )
+                                if (writeResult.readBackVerified) {
+                                    detail = "Wrote 2 NDEF MIME records (ring 128 B + TERA 105 B, counter $counter) and verified by read-back: " +
+                                        "owner ${currentRing.ownerId.toHex().take(16)}…, issuer seal and TERA signature valid."
+                                    instruction = "Ring + TERA written and read-back verified. Close this screen."
+                                    onLog(
+                                        "INFO",
+                                        "NFC ring + TERA written and read-back verified: ring ${Ring.NDEF_MIME_TYPE}, TERA ${V2.TERA_MIME}, counter $counter"
+                                    )
+                                } else {
+                                    detail = "Formatted the tag and wrote 2 NDEF MIME records (ring 128 B + TERA 105 B, counter $counter). " +
+                                        "A newly formatted tag cannot be read back on the same discovery; tap the tag once more with " +
+                                        "'Read & verify ring' to confirm."
+                                    instruction = "Formatted and written — tap once more to verify."
+                                    onLog(
+                                        "INFO",
+                                        "NFC ring + TERA formatted and written; read-back verification pending a second tap: " +
+                                            "ring ${Ring.NDEF_MIME_TYPE}, TERA ${V2.TERA_MIME}, counter $counter"
+                                    )
+                                }
                             }
 
                             NfcMode.ATTEST_OWN -> {
                                 val signer = identity
                                     ?: throw IOException("No device identity is available to sign the TERA record")
-                                val (before, after) = withContext(Dispatchers.IO) {
+                                if (!viewModel.ensureSigningAuth(
+                                        "Authenticate to sign LETHE ring attestation",
+                                        "Confirm you are the device owner"
+                                    )
+                                ) {
+                                    throw IOException("Authentication required to sign the TERA ring attestation")
+                                }
+                                val (action, before, after) = withContext(Dispatchers.IO) {
                                     val read = NfcRing.readV2(tag, PocIssuer.publicKey, requireTera = true)
                                     if (!read.ring.pack().contentEquals(currentRing.pack())) {
                                         throw IOException("This tag is not this phone's ring — refusing to attest another device's tag")
@@ -298,29 +318,47 @@ fun NfcRingScreen(
                                     val local = tera.ownCounter(currentRing)
                                     val payload = read.teraPayload
                                         ?: throw IOException("Tag is missing the required TERA record")
-                                    // Fail closed on counter mismatch / clone / rollback.
-                                    val record = TeraV2.checkSelfAttest(payload, currentRing, local)
-                                    val next = TeraV2.increment(record.counter)
-                                    val newPayload = TeraV2.createRecord(currentRing, signer, next)
-                                    NfcRing.writeV2(tag, currentRing, PocIssuer.publicKey, newPayload)
-                                    val verify = NfcRing.readV2(tag, PocIssuer.publicKey, requireTera = true)
-                                    val verified = verify.teraRecord
-                                        ?: throw IOException("Read-back did not contain a TERA record")
-                                    if (verified.counter != next) {
-                                        throw IOException("Read-back TERA counter ${verified.counter} does not match expected $next")
+                                    // Hard fail-closed decision: equal -> increment;
+                                    // local+1 with a valid signature -> repair an
+                                    // interrupted prior attestation; anything else is tamper.
+                                    val decision = TeraV2.checkSelfAttestForUpdate(payload, currentRing, local)
+                                    when (decision.action) {
+                                        SelfAttestAction.REPAIR -> {
+                                            tera.setOwnCounter(currentRing, decision.targetCounter)
+                                            Triple(SelfAttestAction.REPAIR, decision.targetCounter, decision.targetCounter)
+                                        }
+                                        SelfAttestAction.INCREMENT -> {
+                                            val next = decision.targetCounter
+                                            val newPayload = TeraV2.createRecord(currentRing, signer, next)
+                                            val result = NfcRing.writeV2(tag, currentRing, PocIssuer.publicKey, newPayload)
+                                            if (!result.readBackVerified) {
+                                                throw IOException(
+                                                    "TERA record was written but read-back could not be confirmed on this tap; " +
+                                                        "local counter is unchanged — tap again to confirm/repair."
+                                                )
+                                            }
+                                            // Local counter advances only after the strict read-back succeeded.
+                                            tera.setOwnCounter(currentRing, next)
+                                            Triple(SelfAttestAction.INCREMENT, decision.record.counter, next)
+                                        }
                                     }
-                                    tera.setOwnCounter(currentRing, next)
-                                    record.counter to next
                                 }
                                 localOwnCounter = after
                                 scannedRing = currentRing
                                 scannedTeraCounter = after
                                 scannedIsThisDevice = true
                                 success = true
-                                detail = "Self-attestation passed: TERA counter $before matched local counter, incremented to $after; " +
-                                    "new TERA record signed, written and read-back verified."
-                                instruction = "Ring attested and read-back verified. Close this screen."
-                                onLog("INFO", "NFC TERA self-attest succeeded: counter $before -> $after")
+                                if (action == SelfAttestAction.REPAIR) {
+                                    detail = "Interrupted attestation recovered: tag TERA counter $after already equals local counter + 1 " +
+                                        "with a valid device signature; local counter repaired to $after (no rewrite needed)."
+                                    instruction = "Local TERA counter repaired. Close this screen."
+                                    onLog("INFO", "NFC TERA self-attest repaired interrupted counter: local counter set to $after")
+                                } else {
+                                    detail = "Self-attestation passed: TERA counter $before matched local counter, incremented to $after; " +
+                                        "new TERA record signed, written and read-back verified."
+                                    instruction = "Ring attested and read-back verified. Close this screen."
+                                    onLog("INFO", "NFC TERA self-attest succeeded: counter $before -> $after")
+                                }
                                 viewModel.onOwnTeraCounterUpdated(after)
                             }
                         }
@@ -375,7 +413,7 @@ fun NfcRingScreen(
         NfcMode.ATTEST_OWN -> "Attest this ring"
     }
     val label = when (mode) {
-        NfcMode.READ_PEER -> "Two-phone pin · NTAG215 ring + TERA + measured AOTBC"
+        NfcMode.READ_PEER -> "Two-phone pin · NTAG215 ring + TERA + AOTBC telemetry"
         NfcMode.READ_VERIFY -> "NTAG215 ring + TERA"
         NfcMode.WRITE_OWN -> "NTAG215 ring + TERA"
         NfcMode.ATTEST_OWN -> "TERA counter increment"
@@ -387,9 +425,9 @@ fun NfcRingScreen(
         NfcMode.READ_VERIFY ->
             "Reads the 128-byte issuer-attested ring and its 105-byte TERA record (strict v2: a tag without a valid TERA record is rejected)."
         NfcMode.WRITE_OWN ->
-            "Writes two NDEF MIME records: the 128-byte ring image and the 105-byte TERA record signed by this device key at the current local counter. Read-back is verified."
+            "Writes two NDEF MIME records: the 128-byte ring image and the 105-byte TERA record signed by this device key at the current local counter. Writes to already NDEF-formatted tags are strictly verified by read-back; a newly formatted tag asks for one more tap to verify."
         NfcMode.ATTEST_OWN ->
-            "Reads this phone's ring + TERA record, requires counter == local counter (mismatch reports clone/rollback tamper and fails closed), increments the counter, signs a new TERA record, writes it and verifies read-back."
+            "Reads this phone's ring + TERA record. Counter == local counter increments and writes a new signed TERA record with read-back verification; counter == local+1 with a valid signature repairs an interrupted prior attestation by advancing the local counter; any other mismatch reports clone/rollback tamper and fails closed."
     }
 
     LazyColumn(
@@ -518,7 +556,7 @@ fun NfcRingScreen(
                                         if (score >= V2.AOTBC_MIN) LetheTeal else LetheAmber
                                     )
                                     if (score < V2.AOTBC_MIN) {
-                                        Text("below ${V2.AOTBC_MIN} gate — re-read", style = MaterialTheme.typography.bodySmall, color = LetheAmber)
+                                        Text("valid gates, below ${V2.AOTBC_MIN} — extra tap required", style = MaterialTheme.typography.bodySmall, color = LetheAmber)
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))

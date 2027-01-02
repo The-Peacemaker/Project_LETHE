@@ -1,0 +1,71 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuite name="com.projectlethe.app.HardwarePolicyInstrumentationTest" tests="63" failures="0" errors="0" skipped="0" time="26.585" timestamp="2027-01-02T03:09:34" hostname="localhost">
+  <properties>
+    <property name="device" value="smarterphone-test(AVD) - 14" />
+    <property name="flavor" value="" />
+    <property name="project" value=":app" />
+  </properties>
+  <testcase name="keystoreEd25519StrongBoxFirstGenerationReportsLevel" classname="com.projectlethe.app.HardwarePolicyInstrumentationTest" time="0.129" />
+  <testcase name="biometricGateAvailabilityHandlingDoesNotCrashWithoutEnrollment" classname="com.projectlethe.app.HardwarePolicyInstrumentationTest" time="0.0" />
+  <testcase name="identityStoreDebugNormalPathRecordsSecurityLevel" classname="com.projectlethe.app.HardwarePolicyInstrumentationTest" time="0.134" />
+  <testcase name="debugBuildConfigPolicyIsPocNotHardwareRequired" classname="com.projectlethe.app.HardwarePolicyInstrumentationTest" time="0.005" />
+  <testcase name="aesWrappingKeyRoundTripTamperAndMissingKey" classname="com.projectlethe.app.KeystoreIntegrationTest" time="0.081" />
+  <testcase name="keystoreEd25519ProbeAndRawVerifyWhenSupported" classname="com.projectlethe.app.KeystoreIntegrationTest" time="0.082" />
+  <testcase name="missingIdentityBackingKeyDoesNotSilentlyRotate" classname="com.projectlethe.app.KeystoreIntegrationTest" time="0.109" />
+  <testcase name="identityStorePersistsAndSigns" classname="com.projectlethe.app.KeystoreIntegrationTest" time="0.032" />
+  <testcase name="legacyCommaListLoadsWithImplicitNowAndPrunesByWindow" classname="com.projectlethe.app.ReplayStoreInstrumentationTest" time="0.056" />
+  <testcase name="corruptPersistedStateFailsClosedAndClearRemoves" classname="com.projectlethe.app.ReplayStoreInstrumentationTest" time="0.03" />
+  <testcase name="timestampedEntriesPersistAcrossInstancesAndKeepMoreThan128" classname="com.projectlethe.app.ReplayStoreInstrumentationTest" time="0.031" />
+  <testcase name="tamperedWrongIssuerAndMalformedListsAreRejectedWithoutStateChange" classname="com.projectlethe.app.RevocationStoreInstrumentationTest" time="0.087" />
+  <testcase name="epochUpdateRulesEnforceIdenticalRollbackAndFork" classname="com.projectlethe.app.RevocationStoreInstrumentationTest" time="0.209" />
+  <testcase name="validImportPersistsAndDetectsRevokedRingWithoutStoringSeed" classname="com.projectlethe.app.RevocationStoreInstrumentationTest" time="0.081" />
+  <testcase name="corruptStoredStateFailsClosedAndRejectsImports" classname="com.projectlethe.app.RevocationStoreInstrumentationTest" time="0.08" />
+  <testcase name="realSocketSessionThenReceiverVaultEnforcesOneViewAndErasesKey" classname="com.projectlethe.app.TwoPhoneLoopbackTest" time="0.208" />
+  <testcase name="realSocketV2SessionThenReceiverVaultEnforcesOneViewAndErasesKey" classname="com.projectlethe.app.TwoPhoneLoopbackV2Test" time="0.259" />
+  <testcase name="ringStoreImportAcceptHexAndBase64AndRejectInvalid" classname="com.projectlethe.app.V2DataInstrumentationTest" time="0.079" />
+  <testcase name="ringStoreFactoryAutoProvisionPersistsAndResets" classname="com.projectlethe.app.V2DataInstrumentationTest" time="0.03" />
+  <testcase name="teraStoreIntegratesWithTeraV2SelfAttest" classname="com.projectlethe.app.V2DataInstrumentationTest" time="0.03" />
+  <testcase name="teraStoreRepairsInterruptedSelfAttestationAndRejectsTamper" classname="com.projectlethe.app.V2DataInstrumentationTest" time="0.029" />
+  <testcase name="teraStoreTracksLastSeenAndOwnCountersPerRing" classname="com.projectlethe.app.V2DataInstrumentationTest" time="0.053" />
+  <testcase name="aotbcCollectorMeasureIsValidWithOrWithoutAccelerometer" classname="com.projectlethe.app.V2DataInstrumentationTest" time="0.263" />
+  <testcase name="cordeStoreSetupClassifyPersistAndDisable" classname="com.projectlethe.app.V2DataInstrumentationTest" time="18.264" />
+  <testcase name="cordeCorruptStateFailsClosedAndCannotUnlock" classname="com.projectlethe.app.V2DataInstrumentationTest" time="0.002" />
+  <testcase name="validateDecoyAcceptsOpenablePackageWithoutConsumingAView" classname="com.projectlethe.app.VaultCoRDeIntegrationTest" time="0.131" />
+  <testcase name="secondaryPinOpsDestroyRealKeysAndAutoOpenReservedOnce" classname="com.projectlethe.app.VaultCoRDeIntegrationTest" time="0.21" />
+  <testcase name="validateDecoyRejectsExhaustedSlotAfterPreviousView" classname="com.projectlethe.app.VaultCoRDeIntegrationTest" time="0.135" />
+  <testcase name="autoOpenFailureStillKeepsRealKeysDestroyedWithGenericError" classname="com.projectlethe.app.VaultCoRDeIntegrationTest" time="0.184" />
+  <testcase name="validateDecoyRejectsInvalidPoliciesBindingsAndDeadSlotsWithoutConsuming" classname="com.projectlethe.app.VaultCoRDeIntegrationTest" time="0.308" />
+  <testcase name="clearOpenedPackageDeletesOnlyThatPackagesPlaintextCache" classname="com.projectlethe.app.VaultCoRDeIntegrationTest" time="0.186" />
+  <testcase name="clearingPlaintextCacheRemovesOpenedStageAndVerificationDirs" classname="com.projectlethe.app.VaultIntegrationTest" time="0.032" />
+  <testcase name="validlySignedNonPeerExpiredEnvelopeCannotDestroyTheSlot" classname="com.projectlethe.app.VaultIntegrationTest" time="0.08" />
+  <testcase name="tamperedPeerRecordAndManifestAreRejectedBeforeSlotUse" classname="com.projectlethe.app.VaultIntegrationTest" time="0.079" />
+  <testcase name="oneViewIsGrantedThenWrappingKeyAndSlotAreDestroyed" classname="com.projectlethe.app.VaultIntegrationTest" time="0.105" />
+  <testcase name="missingSlotFileWithLiveWrappingKeyIsLeftForRetryNotDestroyed" classname="com.projectlethe.app.VaultIntegrationTest" time="0.083" />
+  <testcase name="tamperedUnsignedExpiryCannotDestroyTheSlot" classname="com.projectlethe.app.VaultIntegrationTest" time="0.079" />
+  <testcase name="expiredPolicyDeniesAndDestroysTheSlot" classname="com.projectlethe.app.VaultIntegrationTest" time="0.106" />
+  <testcase name="metadataManifestTamperIsRejectedBeforeSlotUse" classname="com.projectlethe.app.VaultIntegrationTest" time="0.081" />
+  <testcase name="deletingAPackageRemovesCiphertextSlotAndWrappingKey" classname="com.projectlethe.app.VaultIntegrationTest" time="0.081" />
+  <testcase name="twoViewsAreEnforcedAndTheSecondDestroysTheKey" classname="com.projectlethe.app.VaultIntegrationTest" time="0.154" />
+  <testcase name="tamperedCiphertextFailsClosedAndConsumesTheView" classname="com.projectlethe.app.VaultIntegrationTest" time="0.107" />
+  <testcase name="destroyAllExceptDecoySweepsOrphanSlotWithoutPackageMetadata" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.159" />
+  <testcase name="clearingPlaintextCacheRemovesOpenedStageAndVerificationDirs" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.003" />
+  <testcase name="tamperedManifestIntegrityRejectedBeforeSlotUse" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.131" />
+  <testcase name="decoyPackageSurvivesDestroyAllExceptDecoy" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.184" />
+  <testcase name="tamperedEnvelopeSignatureRejectedBeforeSlotUse" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.104" />
+  <testcase name="tamperedManifestMacRejectedBeforeSlotUse" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.08" />
+  <testcase name="failedDuressDestructionIsRetriedAndLeavesDecoyIntact" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.157" />
+  <testcase name="expiredPolicyDeniesAndDestroysTheSlot" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.13" />
+  <testcase name="wrongViewerPubOrRecipientLabelRejectedWithoutSlotUse" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.181" />
+  <testcase name="deletingAPackageRemovesCiphertextSlotAndWrappingKey" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.054" />
+  <testcase name="oneViewDestroysWrappingKeyAndSlotWhileCiphertextRemains" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.132" />
+  <testcase name="timeLockedPolicyDeniesWithoutConsumingOrDestroyingTheSlot" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.162" />
+  <testcase name="twoViewsAreEnforcedAndTheSecondDestroysTheKey" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.185" />
+  <testcase name="tamperedPeerRecordRejectedBeforeSlotUse" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.13" />
+  <testcase name="markDecoyEnforcesSingleDesignatedDecoy" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.183" />
+  <testcase name="tamperedCiphertextFailsClosedAndConsumesTheView" classname="com.projectlethe.app.VaultV2IntegrationTest" time="0.132" />
+  <testcase name="v3IngestStoresChainRootFromReceivedPackageAndSupportsViews" classname="com.projectlethe.app.VaultV3IntegrationTest" time="0.261" />
+  <testcase name="v3MultiViewPolicyReDerivesRatchetSequentiallyThenErases" classname="com.projectlethe.app.VaultV3IntegrationTest" time="0.206" />
+  <testcase name="v3CreateSlotStoresChainRootNotMasterAndFinalViewErases" classname="com.projectlethe.app.VaultV3IntegrationTest" time="0.128" />
+  <testcase name="v3ScheduleMismatchAndTamperedEnvelopeFailClosedWithoutSlotUse" classname="com.projectlethe.app.VaultV3IntegrationTest" time="0.107" />
+  <testcase name="legacyV2IngestStillStoresMasterSlotKeyAndViews" classname="com.projectlethe.app.VaultV3IntegrationTest" time="0.105" />
+</testsuite>

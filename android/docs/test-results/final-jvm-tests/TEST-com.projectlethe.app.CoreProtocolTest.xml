@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.projectlethe.app.CoreProtocolTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2027-01-01T19:46:25" hostname="BENEDICT_LAP" time="0.772">
+  <properties/>
+  <testcase name="selfTestFifteenInvariants" classname="com.projectlethe.app.CoreProtocolTest" time="0.625"/>
+  <testcase name="attackBatteryFifteenScenarios" classname="com.projectlethe.app.CoreProtocolTest" time="0.08"/>
+  <testcase name="pythonReferenceVectors" classname="com.projectlethe.app.CoreProtocolTest" time="0.062"/>
+  <testcase name="failedSlotDestructionIsNotReportedAsConfirmed" classname="com.projectlethe.app.CoreProtocolTest" time="0.003"/>
+  <system-out><![CDATA[[ok] 1. Phase 1 - identity sign/verify :: Ed25519 32 B public key, 64 B signature, sign/verify round-trip and tamper rejection
+[ok] 2. Phase 2 - ring provisioning + issuer + roundtrip :: 128 bytes of 504; issuer seal valid; pack/unpack stable; POC issuer keypair consistent
+[ok] 3. Phase 2 - stolen/cloned ring cannot authenticate :: Clone carries the genuine issuer seal but cannot produce a signature under the ring-bound device key
+[ok] 4. Phase 3 - signed tap pipeline (tap1 -> answer -> tap2) :: Tap1 -> signed Tap2 challenge-response pipeline; both messages carry issuer-attested rings
+[ok] 5. Phase 3 - stale tap rejected :: Tap timestamp outside the ±60 s fresh window: tap is stale -- timestamp outside window
+[ok] 6. Phase 4/5 - mutual auth + independent session keys :: 5 handshakes: both devices derive the same 32-byte key each time; 5/5 keys distinct
+[ok] 7. Phase 5 - ECDHE + HKDF agreement :: X25519 shared secrets agree; HKDF-SHA256(salt=session id) gives identical 32-byte keys
+[ok] 8. Phase 4/5 - keys agree at every trust level, weak tap refused :: Keys agree at trust 1.0/0.9/0.8/0.7; 0.41 is refused fail-closed before any reply
+[ok] 9. Phase 5 - all-zero X25519 peer rejected :: All-zero X25519 peer public key rejected before key derivation
+[ok] 10. Phase 6/7 - AES-256-GCM chunked file transfer :: 200 KiB -> 4 frames, 204928 B ciphertext, manifest verified, plaintext identical
+[ok] 11. Phase 7 - tampered chunk rejected :: Flipping one ciphertext byte fails closed: ciphertext manifest mismatch -- file rejected
+[ok] 12. Phase 8 - PCCP signature + integrity :: Policy edit invalidates signature; gate refuses before expiry/recipient checks
+[ok] 13. Phase 8 - recipient + expiry enforced :: Wrong recipient denied; expired policy denied
+[ok] 14. Phase 9 - crypto-shredding after view limit :: 1/1 view granted; second attempt shreds key, zeroes and unlinks the slot file
+[ok] 15. Phase 9 - erasure makes the package unreadable through the slot :: First view decrypts; then the slot is destroyed and the ciphertext remains only as noise
+[SAFE] 1. Wiretap sees AES-256-GCM noise (key never on the channel) :: Ciphertext contains no plaintext marker; key absent from Tap1/Tap2 transport and canonical bytes
+[SAFE] 2. Tampered file chunk rejected by manifest / GCM tag :: One flipped byte at offset 70000: ciphertext manifest mismatch -- file rejected
+[SAFE] 3. Wrong session key refused :: Manifest matches but GCM authentication rejects the wrong key: chunk tag failed -- file was tampered in flight
+[SAFE] 4. Forged ring (bad issuer signature) rejected :: Audit rejects the unknown issuer before any challenge response: ring signature invalid -- not made by LETHE
+[SAFE] 5. Signature forgery / swapped ephemeral key detected :: Swapped ephemeral key re-signed by a non-ring-bound key is rejected
+[SAFE] 6. Replayed tap detected (nonce remembered) :: Nonce in 128-entry replay memory: replay detected -- nonce already seen
+[SAFE] 7. Stale (replayed) timestamp rejected :: Timestamp 1 h outside the ±60 s window is refused before nonce memory
+[SAFE] 8. MITM editing the tap invalidated by signature :: Editing eph_pub without the device key breaks the transcript signature
+[SAFE] 9. Post-encryption policy edit invalidated (PCCP) :: Editing max_views from 1 to 999 breaks the Ed25519 envelope seal
+[SAFE] 10. Wrong recipient denied by policy :: Recipient binding: recipient 'charlie' not authorised -- access denied
+[SAFE] 11. Expired policy denied :: Timestamp gate: policy expired -- access denied by timestamp
+[SAFE] 12. View limit consumed -> key crypto-shredded :: Second extraction attempt shreds the slot and returns the access-denied line
+[SAFE] 13. Weak tap rejected fail-closed by the AOTBC admission gate :: A caller-supplied trust score of 0.41 is below 0.7: AOTBC: trust score 0.41 < 0.7 -- tap rejected fail-closed (admission gate; no extra round in this build)
+[SAFE] 14. Cloned ring + alien keystore cannot authenticate :: The copied ring has a valid issuer seal but not the bound device private key
+[SAFE] 15. Malformed / truncated tap rejected (strict decoding, fails closed) :: Non-JSON and truncated-ring transport are both rejected before audit: tap message unreadable: truncated ring image
+[ok] 1. Ed25519 identity + RFC 8032 vector :: Public key, signature and RFC 8032 test 1 match Python byte-for-byte
+[ok] 2. Ring provisioning + 128-byte image :: Both ring images, recovery hashes and issuer seals match the Python reference
+[ok] 3. Tap1 canonical transcript + signature :: Canonical bytes, meta serialization, transport object and Ed25519 signature match
+[ok] 4. Tap2 canonical transcript + challenge response :: Canonical bytes, response signature, transport object and Ed25519 signature match
+[ok] 5. X25519 shared secret + HKDF-SHA256 AES key :: X25519 public keys, shared secret and HKDF AES-256 key match the Python reference
+[ok] 6. AES-256-GCM 64 KiB frames + ciphertext manifest :: 70000 B -> 2 frames, 70064 B ciphertext; nonces, tags, manifest and plaintext match
+[ok] 7. PCCP canonical JSON + envelope signature :: Canonical preimage string, envelope signature and transport JSON match
+[ok] 8. KeySlot 68-byte blob + Python float rendering :: KeySlot header+key blob and 6 Python meta JSON samples match
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

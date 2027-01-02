@@ -39,7 +39,8 @@ class DeviceIdentity(
     val shortPublicKey: String get() = publicKeyHex.take(16) + "…"
     val modeLabel: String get() = keyMode.title
     val securityLabel: String get() = KeystoreCrypto.humanSecurityLevel(securityLevel, keyMode)
-    val hardwareBackedSigning: Boolean get() = keyMode == KeyMode.KEYSTORE_ED25519 && securityLevel == "tee"
+    val hardwareBackedSigning: Boolean
+        get() = HardwarePolicy.isHardwareBackedSigning(keyMode, securityLevel)
 
     fun withName(newName: String): DeviceIdentity =
         DeviceIdentity(newName, uidHex, keyMode, securityLevel, createdAt, publicKey, signerFn)
@@ -158,6 +159,13 @@ class IdentityStore(
             throw LetheException.IdentityError("AndroidKeyStore identity self-test failed; refusing to use this key.")
         }
         val level = KeystoreCrypto.securityLevelOf(privateKey)
+        if (!HardwarePolicy.acceptsIdentity(KeyMode.KEYSTORE_ED25519, level)) {
+            throw LetheException.IdentityError(
+                HardwarePolicy.hardwareRequiredMessage(
+                    "existing identity key reports security level '$level', not TEE/StrongBox"
+                )
+            )
+        }
         return DeviceIdentity(
             name = name,
             uidHex = uid,
@@ -175,6 +183,11 @@ class IdentityStore(
         expectedPub: ByteArray,
         createdAt: Long
     ): DeviceIdentity? {
+        if (!HardwarePolicy.acceptsIdentity(KeyMode.WRAPPED_SOFTWARE, HardwarePolicy.LEVEL_WRAPPED_SOFTWARE)) {
+            throw LetheException.IdentityError(
+                HardwarePolicy.hardwareRequiredMessage("stored identity is wrapped software, not a hardware key")
+            )
+        }
         val encoded = prefs.getString(KEY_WRAPPED, null) ?: return null
         val wrapped = Base64.getDecoder().decode(encoded)
         if (!KeystoreCrypto.containsKeyStrict(ALIAS_WRAP)) return null
@@ -212,41 +225,57 @@ class IdentityStore(
         val name = deviceName()
         val uid = Crypto.randomBytes(16).joinToString("") { "%02x".format(it) }
         val createdAt = System.currentTimeMillis() / 1000L
+
+        // Release/hardware-required builds: TEE/StrongBox Keystore Ed25519 only.
+        // Fail closed with an actionable error; never fall back to wrapped software.
+        if (HardwarePolicy.isHardwareRequired()) {
+            return createHardwareRequiredIdentity(name, uid, createdAt)
+        }
+
         var seedForWipe: ByteArray? = null
 
-        // Prefer a non-exportable Keystore Ed25519 key on API 33+ after a probe.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && KeystoreEd25519.probe()) {
-            try {
-                if (!KeystoreCrypto.deleteKey(ALIAS_ED25519)) {
-                    throw LetheException.IdentityError("Could not clear the old Keystore Ed25519 alias")
+        // Debug/POC path: prefer a non-exportable Keystore Ed25519 key on API 33+
+        // after a probe (StrongBox-first, software/TEE accepted in debug only).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val probed = KeystoreEd25519.probeDetailed()
+            if (probed.works) {
+                try {
+                    if (!KeystoreCrypto.deleteKey(ALIAS_ED25519)) {
+                        throw LetheException.IdentityError("Could not clear the old Keystore Ed25519 alias")
+                    }
+                    val pair = KeystoreEd25519.generate(ALIAS_ED25519)
+                    val raw = KeystoreEd25519.rawPublicKey(pair.public.encoded)
+                        ?: throw LetheException.IdentityError("Keystore returned a non-Ed25519 public key")
+                    val probe = "lethe-identity-probe".toByteArray(Charsets.UTF_8)
+                    val signature = KeystoreEd25519.sign(pair.private, probe)
+                    if (!Crypto.ed25519Verify(raw, probe, signature)) {
+                        throw LetheException.IdentityError("Keystore Ed25519 self-test failed")
+                    }
+                    val level = KeystoreCrypto.securityLevelOf(pair.private)
+                    savePrefs(KeyMode.KEYSTORE_ED25519, uid, raw, createdAt, level, null)
+                    log("INFO", "Identity created: AndroidKeyStore Ed25519 (security level: $level; hardwareBacked=${HardwarePolicy.isHardwareSecurityLevel(level)})")
+                    return DeviceIdentity(
+                        name = name,
+                        uidHex = uid,
+                        keyMode = KeyMode.KEYSTORE_ED25519,
+                        securityLevel = level,
+                        createdAt = createdAt,
+                        publicKey = raw,
+                        signerFn = { data -> KeystoreEd25519.sign(pair.private, data) }
+                    )
+                } catch (e: Exception) {
+                    log("WARN", "Keystore Ed25519 unavailable after probe (${e.message ?: e::class.java.simpleName}); using wrapped-software fallback.")
+                    KeystoreCrypto.deleteKey(ALIAS_ED25519)
                 }
-                val pair = KeystoreEd25519.generate(ALIAS_ED25519)
-                val raw = KeystoreEd25519.rawPublicKey(pair.public.encoded)
-                    ?: throw LetheException.IdentityError("Keystore returned a non-Ed25519 public key")
-                val probe = "lethe-identity-probe".toByteArray(Charsets.UTF_8)
-                val signature = KeystoreEd25519.sign(pair.private, probe)
-                if (!Crypto.ed25519Verify(raw, probe, signature)) {
-                    throw LetheException.IdentityError("Keystore Ed25519 self-test failed")
-                }
-                val level = KeystoreCrypto.securityLevelOf(pair.private)
-                savePrefs(KeyMode.KEYSTORE_ED25519, uid, raw, createdAt, level, null)
-                log("INFO", "Identity created: AndroidKeyStore Ed25519 (security level: $level)")
-                return DeviceIdentity(
-                    name = name,
-                    uidHex = uid,
-                    keyMode = KeyMode.KEYSTORE_ED25519,
-                    securityLevel = level,
-                    createdAt = createdAt,
-                    publicKey = raw,
-                    signerFn = { data -> KeystoreEd25519.sign(pair.private, data) }
-                )
-            } catch (e: Exception) {
-                log("WARN", "Keystore Ed25519 unavailable after probe (${e.message ?: e::class.java.simpleName}); using wrapped-software fallback.")
-                KeystoreCrypto.deleteKey(ALIAS_ED25519)
             }
         }
 
-        // Fallback: software seed wrapped under a non-exportable Keystore AES key.
+        // Debug/POC-only fallback: software seed wrapped under a non-exportable
+        // Keystore AES key. Never hardware-backed signing, never used when
+        // LETHE_REQUIRE_HARDWARE_BACKED is true.
+        if (!HardwarePolicy.allowsWrappedSoftwareFallback()) {
+            throw LetheException.IdentityError(HardwarePolicy.hardwareRequiredMessage("wrapped-software fallback disabled"))
+        }
         if (!KeystoreCrypto.deleteKey(ALIAS_ED25519) || !KeystoreCrypto.deleteKey(ALIAS_WRAP)) {
             throw LetheException.IdentityError("Could not clear old AndroidKeyStore identity aliases; refusing to create a new identity.")
         }
@@ -255,13 +284,13 @@ class IdentityStore(
         try {
             val raw = Crypto.ed25519PublicFromSeed(seed)
             val wrapped = KeystoreCrypto.wrap(ALIAS_WRAP, seed)
-            savePrefs(KeyMode.WRAPPED_SOFTWARE, uid, raw, createdAt, "wrapped-software", wrapped)
+            savePrefs(KeyMode.WRAPPED_SOFTWARE, uid, raw, createdAt, HardwarePolicy.LEVEL_WRAPPED_SOFTWARE, wrapped)
             log("INFO", "Identity created: Keystore-wrapped software Ed25519 (not hardware-backed signing)")
             return DeviceIdentity(
                 name = name,
                 uidHex = uid,
                 keyMode = KeyMode.WRAPPED_SOFTWARE,
-                securityLevel = "wrapped-software",
+                securityLevel = HardwarePolicy.LEVEL_WRAPPED_SOFTWARE,
                 createdAt = createdAt,
                 publicKey = raw,
                 signerFn = { data ->
@@ -277,6 +306,81 @@ class IdentityStore(
             throw LetheException.IdentityError("could not create a device identity: ${e.message}", e)
         } finally {
             if (seedForWipe != null) wipe(seedForWipe)
+        }
+    }
+
+    /**
+     * Hardware-required creation path (release builds). Requires API 33+, a
+     * successful Keystore Ed25519 probe, AND a TEE or StrongBox KeyInfo
+     * security level on the probe key and on the generated identity key.
+     * Any failure fails closed: no keystore alias or metadata is left behind
+     * and no wrapped-software fallback is attempted.
+     */
+    private fun createHardwareRequiredIdentity(
+        name: String,
+        uid: String,
+        createdAt: Long
+    ): DeviceIdentity {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            throw LetheException.IdentityError(
+                HardwarePolicy.hardwareRequiredMessage(
+                    "this device runs API ${Build.VERSION.SDK_INT}; AndroidKeyStore Ed25519 requires API 33+"
+                )
+            )
+        }
+        val probed = KeystoreEd25519.probeDetailed()
+        if (!probed.works) {
+            throw LetheException.IdentityError(
+                HardwarePolicy.hardwareRequiredMessage("AndroidKeyStore Ed25519 probe failed")
+            )
+        }
+        if (!HardwarePolicy.isHardwareSecurityLevel(probed.securityLevel)) {
+            throw LetheException.IdentityError(
+                HardwarePolicy.hardwareRequiredMessage(
+                    "probe key security level is '${probed.securityLevel}', not TEE/StrongBox"
+                )
+            )
+        }
+        try {
+            if (!KeystoreCrypto.deleteKey(ALIAS_ED25519)) {
+                throw LetheException.IdentityError("Could not clear the old Keystore Ed25519 alias")
+            }
+            val pair = KeystoreEd25519.generate(ALIAS_ED25519)
+            val raw = KeystoreEd25519.rawPublicKey(pair.public.encoded)
+                ?: throw LetheException.IdentityError("Keystore returned a non-Ed25519 public key")
+            val probe = "lethe-identity-probe".toByteArray(Charsets.UTF_8)
+            val signature = KeystoreEd25519.sign(pair.private, probe)
+            if (!Crypto.ed25519Verify(raw, probe, signature)) {
+                throw LetheException.IdentityError("Keystore Ed25519 self-test failed")
+            }
+            val level = KeystoreCrypto.securityLevelOf(pair.private)
+            if (!HardwarePolicy.acceptsIdentity(KeyMode.KEYSTORE_ED25519, level, requireHardware = true)) {
+                throw LetheException.IdentityError(
+                    HardwarePolicy.hardwareRequiredMessage(
+                        "generated identity key security level is '$level', not TEE/StrongBox"
+                    )
+                )
+            }
+            savePrefs(KeyMode.KEYSTORE_ED25519, uid, raw, createdAt, level, null)
+            log("INFO", "Identity created: hardware-backed AndroidKeyStore Ed25519 (security level: $level)")
+            return DeviceIdentity(
+                name = name,
+                uidHex = uid,
+                keyMode = KeyMode.KEYSTORE_ED25519,
+                securityLevel = level,
+                createdAt = createdAt,
+                publicKey = raw,
+                signerFn = { data -> KeystoreEd25519.sign(pair.private, data) }
+            )
+        } catch (e: LetheException.IdentityError) {
+            KeystoreCrypto.deleteKey(ALIAS_ED25519)
+            throw e
+        } catch (e: Exception) {
+            KeystoreCrypto.deleteKey(ALIAS_ED25519)
+            throw LetheException.IdentityError(
+                HardwarePolicy.hardwareRequiredMessage(e.message ?: e::class.java.simpleName),
+                e
+            )
         }
     }
 

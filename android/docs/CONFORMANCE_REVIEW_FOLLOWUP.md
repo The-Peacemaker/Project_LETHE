@@ -1,5 +1,8 @@
 # LETHE Android — Follow-up Conformance Review (`bfb188b`)
 
+
+> **Provenance note (2027-01-01):** this historical review was an internal AI-assisted review by a delegated subagent using the same provider/model family as the implementation (`tokenharbor/deepseek-v4.1-flash-1214`), not an independent human/third-party audit. Earlier "independent" wording was corrected. See `AGENT_LOG.md` and `AUDIT_SUMMARY_V2.md`.
+
 **Follow-up target:** commit `bfb188b0549a7fcdf86ee387543dee7af41c36fd` — `fix(android): verify key deletion and preserve identity/slots on transient errors` (on top of `7c9bf0f`).
 
 **Review date:** 31 Dec 2026

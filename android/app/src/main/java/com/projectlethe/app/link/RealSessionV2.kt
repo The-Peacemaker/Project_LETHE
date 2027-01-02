@@ -7,15 +7,28 @@ import com.projectlethe.app.core.Ring
 import com.projectlethe.app.core.constantTimeEquals
 import com.projectlethe.app.core.toHex
 import com.projectlethe.app.core.v2.AotbcInput
+import com.projectlethe.app.core.v2.CompleteOutcomeV3
+import com.projectlethe.app.core.v2.CompleteResult
 import com.projectlethe.app.core.v2.EnvelopeV2
+import com.projectlethe.app.core.v2.ExtraChallengeV3
+import com.projectlethe.app.core.v2.ExtraCompleteResultV3
+import com.projectlethe.app.core.v2.KeysV3
 import com.projectlethe.app.core.v2.LetheDeviceV2
 import com.projectlethe.app.core.v2.PccpV2
 import com.projectlethe.app.core.v2.PolicyV2
+import com.projectlethe.app.core.v2.ReceiveOutcomeV3
 import com.projectlethe.app.core.v2.SessionKeysV2
+import com.projectlethe.app.core.v2.SessionKeysV3
 import com.projectlethe.app.core.v2.TapCodecV2
+import com.projectlethe.app.core.v2.TapCodecV3Extra
+import com.projectlethe.app.core.v2.TapExtraV3
 import com.projectlethe.app.core.v2.TapFieldV2
 import com.projectlethe.app.core.v2.TapMessageV2
+import com.projectlethe.app.core.v2.TapTeraProof
+import com.projectlethe.app.core.v2.TeraV2
 import com.projectlethe.app.core.v2.TransferV2
+import com.projectlethe.app.core.v2.TransferV3
+import com.projectlethe.app.core.v2.V3
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -23,15 +36,54 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 
-/** v2 session identity: device label, signing key, ring image and pinned issuer key. */
+/**
+ * v2/v3 session identity: device label, signing key, ring image, pinned issuer
+ * key and the device's current own TERA proof for the next tap (D-TERA).
+ *
+ * [teraCounter] and [teraRecord] come from the host's TeraStore / owner ring
+ * attestation (the 105-byte record signed for that counter). They must be
+ * supplied together. When both are null (legacy JVM fixtures only) the session
+ * builds a real device-signed TERA record at counter 0 so every v3 tap still
+ * carries a verifiable `meta.tera`; production callers must persist/increment
+ * the owner counter per tap and pass the fresh record here.
+ */
 data class SessionIdentityV2(
     val name: String,
     val signer: Ed25519Signer,
     val ring: Ring,
-    val issuerPub: ByteArray
-)
+    val issuerPub: ByteArray,
+    val teraCounter: Long? = null,
+    val teraRecord: ByteArray? = null
+) {
+    fun resolveTeraProof(): TapTeraProof {
+        val counter = teraCounter
+        val record = teraRecord
+        return when {
+            record != null && counter != null -> {
+                val parsed = try {
+                    TeraV2.parseAndVerify(record, ring)
+                } catch (e: Exception) {
+                    throw LetheException.HandshakeError("TERA fail-closed: own TERA record invalid: ${e.message}")
+                }
+                if (parsed.counter != counter) {
+                    throw LetheException.HandshakeError("TERA fail-closed: own TERA counter does not match record")
+                }
+                TapTeraProof(parsed.counter, parsed.ringHash16.copyOf(), record.copyOf())
+            }
+            record != null || counter != null ->
+                throw LetheException.HandshakeError(
+                    "TERA fail-closed: SessionIdentity requires both teraCounter and teraRecord"
+                )
+            else -> try {
+                TapTeraProof.create(ring, signer, 0L)
+            } catch (e: Exception) {
+                throw LetheException.HandshakeError("TERA fail-closed: cannot create own TERA proof: ${e.message}")
+            }
+        }
+    }
+}
 
-/** Sender-side configuration for a v2 session. */
+/** Sender-side configuration for a v2/v3 session. */
 data class SenderConfigV2(
     val sourceFile: File,
     val displayName: String,
@@ -42,16 +94,35 @@ data class SenderConfigV2(
     val expectedPeerRing: Ring,
     val expectedPeerName: String?,
     val aotbc: AotbcInput,
-    val sessionId: ByteArray = Crypto.randomBytes(16)
+    val sessionId: ByteArray = Crypto.randomBytes(16),
+    /**
+     * Key schedule for new packages. Defaults to the v3 FSKE ratchet
+     * ("fske_ratchet_v3") used by the product flow; pass null for a legacy
+     * v2 package (v2 per-chunk HKDF key separation, not forward-secret).
+     */
+    val schedule: String? = V3.SCHEDULE_RATCHET,
+    /**
+     * Fresh measured AOTBC input for the signed extra verification round
+     * (D-AOTBC). Required when Tap1 scored < 0.70 (valid gates). If null and
+     * the extra round is triggered, the session fails closed.
+     */
+    val extraAotbc: AotbcInput? = null,
+    /** Optional per-round provider for a fresh extra measurement; overrides [extraAotbc]. */
+    val extraAotbcProvider: (() -> AotbcInput)? = null
 )
 
 /**
- * Result of a v2 sender/receiver session.
+ * Result of a v2/v3 sender/receiver session.
  *
  * Sender results carry no key material (`masterKey` / `manifestKey` are empty)
  * and `ciphertextFile == null`. Receiver results carry a staged ciphertext
- * file plus copies of the v2 master and manifest keys; callers MUST wipe
+ * file plus copies of the slot key and manifest key; callers MUST wipe
  * `masterKey` and `manifestKey` after ingesting/using the package.
+ *
+ * `schedule == null` is the legacy v2 path and `masterKey` is the v2 master
+ * key. `schedule == "fske_ratchet_v3"` is the v3 ratchet path and `masterKey`
+ * carries the 32-byte `chainRoot` (the value persisted in the KeySlot), never
+ * the v3 master key, which is wiped immediately after derivation.
  */
 data class ReceivedPackageV2(
     val packageId: String,
@@ -71,7 +142,14 @@ data class ReceivedPackageV2(
     val masterKey: ByteArray,
     val manifestKey: ByteArray,
     val flightElapsedMs: Long,
-    val selectedPolicy: PolicyV2
+    val selectedPolicy: PolicyV2,
+    /** null = legacy v2 per-chunk HKDF; "fske_ratchet_v3" = v3 ratchet. */
+    val schedule: String? = null,
+    /** True when a signed AOTBC extra round was verified and bound into the keys. */
+    val extraUsed: Boolean = false,
+    val extraMessages: Int = 0,
+    /** Peer's accepted per-tap TERA counter from the handshake (host persists this). */
+    val peerTeraCounter: Long? = null
 )
 
 /** In-memory v2 field used to move the signed tap messages through the state machine. */
@@ -122,7 +200,13 @@ class RealSessionV2(
     private val onProgress: (String) -> Unit = {},
     private val replaySnapshot: List<String> = emptyList(),
     private val onReplayMemory: (List<String>) -> Unit = {},
-    private val clock: () -> Long = { System.currentTimeMillis() / 1000L }
+    private val clock: () -> Long = { System.currentTimeMillis() / 1000L },
+    /** Host-persisted last accepted TERA counter for the pinned peer (strict monotonic tap check). */
+    private val peerLastSeenTeraCounter: Long? = null,
+    /** Pin-read TERA counter baseline for the peer (tap counter must be >= this). */
+    private val peerPinnedTeraCounter: Long? = null,
+    /** Called only after a peer tap passes every audit gate with its new TERA counter. */
+    private val onPeerTeraCounter: (Long) -> Unit = {}
 ) {
     // --------------------------------------------------------------- sender
     /**
@@ -156,14 +240,23 @@ class RealSessionV2(
             ring = identity.ring,
             issuerPub = identity.issuerPub,
             clock = clock,
-            replaySnapshot = replaySnapshot
+            replaySnapshot = replaySnapshot,
+            requireTera = true,
+            peerLastSeenTeraCounter = peerLastSeenTeraCounter,
+            peerPinnedTeraCounter = peerPinnedTeraCounter,
+            onPeerTeraCounter = onPeerTeraCounter
         )
+        if (!identity.signer.publicKey.contentEquals(identity.ring.devicePub)) {
+            throw LetheException.HandshakeError("identity signing key does not match its ring device key")
+        }
+        val ownTera = identity.resolveTeraProof()
         val boot = try {
             senderDevice.bootstrapTap(
                 OneShotTapFieldV2(),
                 receiverId = peerName,
                 sessionId = config.sessionId,
-                aotbc = config.aotbc
+                aotbc = config.aotbc,
+                tapTera = ownTera
             )
         } catch (e: LetheException) {
             throw LetheException.HandshakeError(e.message ?: "could not create Tap1")
@@ -178,8 +271,8 @@ class RealSessionV2(
         if (!tap2.ring.pack().contentEquals(config.expectedPeerRing.pack())) {
             throw LetheException.HandshakeError("Tap2 ring does not match the ring read over NFC")
         }
-        val complete = try {
-            senderDevice.completeHandshake(
+        val completeOutcome = try {
+            senderDevice.completeHandshakeV3(
                 OneShotTapFieldV2().apply { put(tap2) },
                 boot.ephemeral,
                 tap1
@@ -189,15 +282,134 @@ class RealSessionV2(
         } finally {
             onReplayMemory(senderDevice.replayMemory)
         }
+        val complete: CompleteResult
+        var extraUsed = false
+        var extraMessages = 0
+        when (completeOutcome) {
+            is CompleteOutcomeV3.Completed -> {
+                complete = completeOutcome.result
+            }
+            is CompleteOutcomeV3.ExtraRequired -> {
+                val pending = completeOutcome.pending
+                extraUsed = true
+                log(
+                    "INFO",
+                    "AOTBC score below 0.70 with valid gates — signed extra verification round required " +
+                        "(tap1Low=${pending.tap1Low}, tap2Low=${pending.tap2Low})"
+                )
+                // Phase A (tap1 weak): receiver is the verifier and sends fresh
+                // EXTRA challenges; sender answers as the Tap1 owner.
+                if (pending.tap1Low) {
+                    var expectedRound = 1
+                    while (true) {
+                        onProgress("AOTBC extra verification round $expectedRound (answering receiver)…")
+                        val frame = receiveFrame(channel, FRAME_EXTRA)
+                        val challenge = try {
+                            ExtraChallengeV3.parseJson(String(frame.payload, Charsets.UTF_8))
+                        } catch (e: Exception) {
+                            throw LetheException.HandshakeError("malformed extra request: ${e.message}")
+                        }
+                        if (challenge.forTap != "tap1") {
+                            throw LetheException.HandshakeError("unexpected extra request direction")
+                        }
+                        if (challenge.round != expectedRound) {
+                            throw LetheException.HandshakeError(
+                                "unexpected extra round ${challenge.round}; expected $expectedRound"
+                            )
+                        }
+                        if (!constantTimeEquals(challenge.sessionId, pending.sessionId)) {
+                            throw LetheException.HandshakeError("extra request session mismatch")
+                        }
+                        if (!constantTimeEquals(challenge.tap1Hash, TapCodecV3Extra.tapHash(pending.tap1)) ||
+                            !constantTimeEquals(challenge.tap2Hash, TapCodecV3Extra.tapHash(pending.tap2))
+                        ) {
+                            throw LetheException.HandshakeError("extra request transcript hash mismatch")
+                        }
+                        val extraAotbc = config.extraAotbcProvider?.invoke() ?: config.extraAotbc
+                            ?: throw LetheException.HandshakeError(
+                                "AOTBC extra verification required but no extraAotbc supplied -- fail-closed"
+                            )
+                        val extra = try {
+                            senderDevice.bootstrapExtra(challenge, pending.tap1, pending.tap2, extraAotbc)
+                        } catch (e: LetheException) {
+                            throw LetheException.HandshakeError(e.message ?: "could not create TapExtra")
+                        }
+                        sendFrame(channel, FRAME_EXTRA, extra.toJson().toByteArray(Charsets.UTF_8))
+                        val extraScore = (extra.meta["trust_score"] as Number).toDouble()
+                        if (extraScore >= V3.EXTRA_MIN) break
+                        expectedRound += 1
+                        if (expectedRound > V3.MAX_EXTRA_ROUNDS) {
+                            throw LetheException.HandshakeError(
+                                "AOTBC extra fail-closed: score below 0.70 after max extra rounds"
+                            )
+                        }
+                    }
+                }
+                // Phase B (tap2 weak): sender is the verifier and sends fresh
+                // EXTRA challenges; receiver answers as the Tap2 owner.
+                if (pending.tap2Low) {
+                    var challenge = pending.verifierChallenge
+                        ?: throw LetheException.HandshakeError("missing extra challenge for tap2 -- fail-closed")
+                    while (true) {
+                        onProgress("AOTBC extra verification round ${challenge.round} (verifying receiver)…")
+                        sendFrame(channel, FRAME_EXTRA, challenge.toJson().toByteArray(Charsets.UTF_8))
+                        val replyFrame = receiveFrame(channel, FRAME_EXTRA)
+                        val extra = try {
+                            TapExtraV3.fromJson(String(replyFrame.payload, Charsets.UTF_8))
+                        } catch (e: Exception) {
+                            throw LetheException.HandshakeError("malformed tap_extra: ${e.message}")
+                        }
+                        val verified = try {
+                            senderDevice.receiveExtra(
+                                extra, challenge, pending.tap1, pending.tap2,
+                                expectedSignerRing = config.expectedPeerRing
+                            )
+                        } catch (e: LetheException) {
+                            throw LetheException.HandshakeError(e.message ?: "extra verification failed")
+                        }
+                        if (verified.retryRequired) {
+                            challenge = verified.nextChallenge
+                                ?: throw LetheException.HandshakeError("AOTBC extra fail-closed: missing next challenge")
+                            continue
+                        }
+                        break
+                    }
+                }
+                val extraResult = try {
+                    senderDevice.completeExtraHandshake()
+                } catch (e: LetheException) {
+                    throw LetheException.HandshakeError(e.message ?: "extra handshake completion failed")
+                }
+                extraMessages = extraResult.extraMessages
+                complete = CompleteResult(
+                    keys = extraResult.keys,
+                    sessionId = extraResult.sessionId,
+                    peerName = extraResult.peerName,
+                    peerDevicePub = extraResult.peerDevicePub,
+                    peerRing = extraResult.peerRing,
+                    tap2 = extraResult.tap2,
+                    extraHash = extraResult.extraHash,
+                    extraUsed = true
+                )
+            }
+        }
         val peerRing = complete.peerRing
         val sessionId = complete.sessionId
         val keys = complete.keys
         val signedPeerName = complete.peerName
+        val schedule = config.schedule
+        if (!V3.isSupportedSchedule(schedule)) {
+            keys.wiped()
+            throw LetheException.TransferError("unsupported key schedule: $schedule")
+        }
+        var v3Keys: SessionKeysV3? = null
         try {
             sendJson(channel, FrameType.ACK, linkedMapOf("status" to "tap2_ok"))
             log(
                 "INFO",
-                "Tap2 audited (issuer seal, tap signature, challenge response, ring pin, AOTBC); v2 session keys derived locally"
+                "Tap2 audited (issuer seal, tap signature, challenge response, ring pin, AOTBC, per-tap TERA); " +
+                    (if (extraUsed) "AOTBC extra round verified; " else "") +
+                    "session keys derived locally"
             )
             onProgress("Peer authenticated — sealing v2 flight…")
             if (peerName != config.expectedPeerName && config.expectedPeerName != null) {
@@ -212,6 +424,14 @@ class RealSessionV2(
             val effectiveOriginalSize =
                 if (config.originalSize >= 0) config.originalSize else config.sourceFile.length()
 
+            // v3 ratchet schedule: derive chainRoot/manifest/receipt from the
+            // transient handshake master now that totalChunks is known. The
+            // master key is wiped in the outer finally immediately after.
+            if (schedule == V3.SCHEDULE_RATCHET) {
+                val totalChunks = TransferV3.chunkCountForBytes(config.sourceFile.length())
+                v3Keys = KeysV3.deriveFromMaster(keys.masterKey, sessionId, totalChunks)
+            }
+
             val flightParent = config.sourceFile.parentFile
                 ?: File(System.getProperty("java.io.tmpdir") ?: ".")
             val flightDir = File(flightParent, ".lethe-v2-flight-${sessionId.toHex().take(12)}")
@@ -221,17 +441,32 @@ class RealSessionV2(
             try {
                 onProgress("Sealing and sending v2 flight…")
                 val sealStats = try {
-                    TransferV2.sealFile(
-                        masterKey = keys.masterKey,
-                        manifestKey = keys.manifestKey,
-                        sessionId = sessionId,
-                        filename = filename,
-                        senderPub = identity.ring.devicePub,
-                        receiverPub = peerRing.devicePub,
-                        policyDigest = policyDigest,
-                        source = config.sourceFile,
-                        destination = sealedFile
-                    )
+                    if (schedule == V3.SCHEDULE_RATCHET) {
+                        val v3 = v3Keys!!
+                        TransferV3.sealFile(
+                            chainRoot = v3.chainRoot,
+                            manifestKey = v3.manifestKey,
+                            sessionId = sessionId,
+                            filename = filename,
+                            senderPub = identity.ring.devicePub,
+                            receiverPub = peerRing.devicePub,
+                            policyDigest = policyDigest,
+                            source = config.sourceFile,
+                            destination = sealedFile
+                        )
+                    } else {
+                        TransferV2.sealFile(
+                            masterKey = keys.masterKey,
+                            manifestKey = keys.manifestKey,
+                            sessionId = sessionId,
+                            filename = filename,
+                            senderPub = identity.ring.devicePub,
+                            receiverPub = peerRing.devicePub,
+                            policyDigest = policyDigest,
+                            source = config.sourceFile,
+                            destination = sealedFile
+                        )
+                    }
                 } catch (e: LetheException) {
                     throw e
                 } catch (e: Exception) {
@@ -247,7 +482,8 @@ class RealSessionV2(
                     ciphertextDigest = sealStats.ciphertextDigest,
                     ciphertextSize = ciphertextBytes,
                     chunkCount = sealStats.chunkCount,
-                    manifestMac = sealStats.manifestMacHex
+                    manifestMac = sealStats.manifestMacHex,
+                    schedule = schedule
                 )
                 sendFrame(channel, FrameType.ENVELOPE, envelope.toJson().toByteArray(Charsets.UTF_8))
                 sendJson(
@@ -278,13 +514,23 @@ class RealSessionV2(
                 val ackManifest = ack.optString("manifest_mac", "")
                 val ackMac = ack.optString("mac", "")
                 val receiptOk = try {
-                    TransferV2.verifyReceiptMac(
-                        receiptKey = keys.receiptKey,
-                        sessionId = sessionId,
-                        manifestMacHex = sealStats.manifestMacHex,
-                        ciphertextSize = ciphertextBytes,
-                        macHex = ackMac
-                    )
+                    if (schedule == V3.SCHEDULE_RATCHET) {
+                        TransferV3.verifyReceiptMac(
+                            receiptKey = v3Keys!!.receiptKey,
+                            sessionId = sessionId,
+                            manifestMacHex = sealStats.manifestMacHex,
+                            ciphertextSize = ciphertextBytes,
+                            macHex = ackMac
+                        )
+                    } else {
+                        TransferV2.verifyReceiptMac(
+                            receiptKey = keys.receiptKey,
+                            sessionId = sessionId,
+                            manifestMacHex = sealStats.manifestMacHex,
+                            ciphertextSize = ciphertextBytes,
+                            macHex = ackMac
+                        )
+                    }
                 } catch (_: Exception) {
                     false
                 }
@@ -322,12 +568,17 @@ class RealSessionV2(
                     masterKey = ByteArray(0),
                     manifestKey = ByteArray(0),
                     flightElapsedMs = elapsed,
-                    selectedPolicy = effectivePolicy
+                    selectedPolicy = effectivePolicy,
+                    schedule = schedule,
+                    extraUsed = extraUsed,
+                    extraMessages = extraMessages,
+                    peerTeraCounter = senderDevice.lastSeenPeerTeraCounter
                 )
             } finally {
                 flightDir.deleteRecursively()
             }
         } finally {
+            v3Keys?.wiped()
             keys.wiped()
         }
     }
@@ -343,8 +594,12 @@ class RealSessionV2(
         channel: FrameChannel,
         expectedPeerRing: Ring,
         expectedPeerName: String?,
-        receiverAotbc: AotbcInput = LetheDeviceV2.DEFAULT_AOTBC,
-        workDir: File
+        receiverAotbc: AotbcInput,
+        workDir: File,
+        /** Fresh measured AOTBC input used when the receiver must answer a Tap2 extra round. */
+        receiverExtraAotbc: AotbcInput? = null,
+        /** Optional override of the receiver's own per-tap TERA proof (defaults to identity). */
+        receiverTera: TapTeraProof? = null
     ): ReceivedPackageV2 {
         val now = clock()
         val readyNonce = Crypto.randomBytes(16)
@@ -368,36 +623,160 @@ class RealSessionV2(
         if (!tap1.ring.pack().contentEquals(expectedPeerRing.pack())) {
             throw LetheException.HandshakeError("Tap1 ring does not match the ring read over NFC")
         }
+        if (!identity.signer.publicKey.contentEquals(identity.ring.devicePub)) {
+            throw LetheException.HandshakeError("identity signing key does not match its ring device key")
+        }
         val receiverDevice = LetheDeviceV2(
             name = identity.name,
             identity = identity.signer,
             ring = identity.ring,
             issuerPub = identity.issuerPub,
             clock = clock,
-            replaySnapshot = replaySnapshot
+            replaySnapshot = replaySnapshot,
+            requireTera = true,
+            peerLastSeenTeraCounter = peerLastSeenTeraCounter,
+            peerPinnedTeraCounter = peerPinnedTeraCounter,
+            onPeerTeraCounter = onPeerTeraCounter
         )
-        val receivedTap = try {
-            receiverDevice.receiveTap(
+        val ownTera = receiverTera ?: identity.resolveTeraProof()
+        val receiveOutcome = try {
+            receiverDevice.receiveTapV3(
                 OneShotTapFieldV2().apply { put(tap1) },
-                aotbc = receiverAotbc
+                aotbc = receiverAotbc,
+                tapTera = ownTera
             )
         } finally {
             onReplayMemory(receiverDevice.replayMemory)
         }
-        sendFrame(channel, FrameType.TAP, receivedTap.reply.toJson().toByteArray(Charsets.UTF_8))
-        val keys: SessionKeysV2 = receivedTap.keys
-        val peerRing = receivedTap.peerRing
-        val sessionId = receivedTap.sessionId
-        val peerName = receivedTap.peerName
+        val tap2Reply: TapMessageV2 = when (receiveOutcome) {
+            is ReceiveOutcomeV3.Completed -> receiveOutcome.result.reply
+            is ReceiveOutcomeV3.ExtraRequired -> receiveOutcome.reply
+        }
+        sendFrame(channel, FrameType.TAP, tap2Reply.toJson().toByteArray(Charsets.UTF_8))
+
+        val keys: SessionKeysV2
+        val peerRing: Ring
+        val sessionId: ByteArray
+        val peerName: String
+        var extraUsed = false
+        var extraMessages = 0
+        when (receiveOutcome) {
+            is ReceiveOutcomeV3.Completed -> {
+                keys = receiveOutcome.result.keys
+                peerRing = receiveOutcome.result.peerRing
+                sessionId = receiveOutcome.result.sessionId
+                peerName = receiveOutcome.result.peerName
+            }
+            is ReceiveOutcomeV3.ExtraRequired -> {
+                val pending = receiveOutcome.pending
+                extraUsed = true
+                log(
+                    "INFO",
+                    "AOTBC score below 0.70 with valid gates — signed extra verification round required " +
+                        "(tap1Low=${pending.tap1Low}, tap2Low=${pending.tap2Low})"
+                )
+                // Phase A (tap1 weak): receiver is verifier, drives fresh challenges.
+                if (pending.tap1Low) {
+                    var challenge = pending.verifierChallenge
+                        ?: throw LetheException.HandshakeError("missing extra challenge for tap1 -- fail-closed")
+                    while (true) {
+                        onProgress("AOTBC extra verification round ${challenge.round} (verifying sender)…")
+                        sendFrame(channel, FRAME_EXTRA, challenge.toJson().toByteArray(Charsets.UTF_8))
+                        val replyFrame = receiveFrame(channel, FRAME_EXTRA)
+                        val extra = try {
+                            TapExtraV3.fromJson(String(replyFrame.payload, Charsets.UTF_8))
+                        } catch (e: Exception) {
+                            throw LetheException.HandshakeError("malformed tap_extra: ${e.message}")
+                        }
+                        val verified = try {
+                            receiverDevice.receiveExtra(
+                                extra, challenge, pending.tap1, pending.tap2,
+                                expectedSignerRing = expectedPeerRing
+                            )
+                        } catch (e: LetheException) {
+                            throw LetheException.HandshakeError(e.message ?: "extra verification failed")
+                        }
+                        if (verified.retryRequired) {
+                            challenge = verified.nextChallenge
+                                ?: throw LetheException.HandshakeError("AOTBC extra fail-closed: missing next challenge")
+                            continue
+                        }
+                        break
+                    }
+                }
+                // Phase B (tap2 weak): sender is verifier and sends fresh
+                // challenges; receiver answers as the Tap2 owner with a fresh
+                // measured receiverExtraAotbc (fails closed if not supplied).
+                if (pending.tap2Low) {
+                    var expectedRound = 1
+                    while (true) {
+                        onProgress("AOTBC extra verification round $expectedRound (answering sender)…")
+                        val frame = receiveFrame(channel, FRAME_EXTRA)
+                        val challenge = try {
+                            ExtraChallengeV3.parseJson(String(frame.payload, Charsets.UTF_8))
+                        } catch (e: Exception) {
+                            throw LetheException.HandshakeError("malformed extra request: ${e.message}")
+                        }
+                        if (challenge.forTap != "tap2") {
+                            throw LetheException.HandshakeError("unexpected extra request direction")
+                        }
+                        if (challenge.round != expectedRound) {
+                            throw LetheException.HandshakeError(
+                                "unexpected extra round ${challenge.round}; expected $expectedRound"
+                            )
+                        }
+                        if (!constantTimeEquals(challenge.sessionId, pending.sessionId)) {
+                            throw LetheException.HandshakeError("extra request session mismatch")
+                        }
+                        if (!constantTimeEquals(challenge.tap1Hash, TapCodecV3Extra.tapHash(pending.tap1)) ||
+                            !constantTimeEquals(challenge.tap2Hash, TapCodecV3Extra.tapHash(pending.tap2))
+                        ) {
+                            throw LetheException.HandshakeError("extra request transcript hash mismatch")
+                        }
+                        val extraAotbc = receiverExtraAotbc
+                            ?: throw LetheException.HandshakeError(
+                                "AOTBC extra verification required but no receiverExtraAotbc supplied -- fail-closed"
+                            )
+                        val extra = try {
+                            receiverDevice.createExtra(challenge, pending.tap1, pending.tap2, extraAotbc)
+                        } catch (e: LetheException) {
+                            throw LetheException.HandshakeError(e.message ?: "could not create TapExtra")
+                        }
+                        sendFrame(channel, FRAME_EXTRA, extra.toJson().toByteArray(Charsets.UTF_8))
+                        val extraScore = (extra.meta["trust_score"] as Number).toDouble()
+                        if (extraScore >= V3.EXTRA_MIN) break
+                        expectedRound += 1
+                        if (expectedRound > V3.MAX_EXTRA_ROUNDS) {
+                            throw LetheException.HandshakeError(
+                                "AOTBC extra fail-closed: score below 0.70 after max extra rounds"
+                            )
+                        }
+                    }
+                }
+                val extraResult: ExtraCompleteResultV3 = try {
+                    receiverDevice.completeExtraHandshake()
+                } catch (e: LetheException) {
+                    throw LetheException.HandshakeError(e.message ?: "extra handshake completion failed")
+                }
+                extraMessages = extraResult.extraMessages
+                keys = extraResult.keys
+                peerRing = extraResult.peerRing
+                sessionId = extraResult.sessionId
+                peerName = extraResult.peerName
+            }
+        }
         if (announcedName != peerName) {
             log("INFO", "HELLO label '$announcedName' differs from the signed Tap1 sender id '$peerName'; using the signed id")
         }
-        onProgress("Tap1 audited and ring-pinned — signed Tap2 sent")
+        onProgress("Tap1 audited and ring-pinned - signed Tap2 sent")
         log(
             "INFO",
-            "Tap1 audited (issuer seal, tap signature, freshness, replay, AOTBC, ring pin); signed Tap2 sent; v2 session keys derived locally"
+            "Tap1 audited (issuer seal, tap signature, freshness, replay, AOTBC, ring pin, per-tap TERA); signed Tap2 sent; " +
+                (if (extraUsed) "AOTBC extra round verified; " else "") +
+                "session keys derived locally"
         )
 
+        var v3Keys: SessionKeysV3? = null
         try {
             val ack = receiveJson(channel, FrameType.ACK)
             if (ack.optString("status") != "tap2_ok") {
@@ -422,6 +801,13 @@ class RealSessionV2(
             if (!constantTimeEquals(envelope.sessionId, sessionId)) {
                 throw LetheException.PolicyError("session binding mismatch -- cross-wired transfer")
             }
+            val schedule = envelope.schedule
+            if (schedule == V3.SCHEDULE_RATCHET) {
+                // v3 ratchet: derive chainRoot/manifestKey/receiptKey from the
+                // transient handshake master using the signed chunk count.
+                v3Keys = KeysV3.deriveFromMaster(keys.masterKey, sessionId, envelope.chunkCount)
+            }
+            val activeManifestKey: ByteArray = v3Keys?.manifestKey ?: keys.manifestKey
             val viewerPub = identity.signer.publicKey
             val selectedForViewer = PccpV2.selectPolicy(envelope, identity.name, viewerPub)
                 ?: throw LetheException.PolicyError("recipient binding error -- no policy for '${identity.name}'")
@@ -514,7 +900,7 @@ class RealSessionV2(
                     throw LetheException.TransferError("ciphertext digest mismatch -- envelope integrity failed")
                 }
                 if (!envelope.checkManifestMac(
-                        keys.manifestKey,
+                        activeManifestKey,
                         envelope.ciphertextSize,
                         envelope.chunkCount,
                         digestBytes
@@ -526,12 +912,23 @@ class RealSessionV2(
                 // GCM tag is checked with a discard sink BEFORE any ACK/receipt
                 // is sent. On failure the staged ciphertext is deleted.
                 try {
-                    TransferV2.verifyStaged(
-                        keys = keys,
-                        env = envelope,
-                        receiverPub = identity.signer.publicKey,
-                        ciphertext = staged
-                    )
+                    if (schedule == V3.SCHEDULE_RATCHET) {
+                        val v3 = v3Keys!!
+                        TransferV3.verifyStaged(
+                            chainRoot = v3.chainRoot,
+                            manifestKey = v3.manifestKey,
+                            env = envelope,
+                            receiverPub = identity.signer.publicKey,
+                            ciphertext = staged
+                        )
+                    } else {
+                        TransferV2.verifyStaged(
+                            keys = keys,
+                            env = envelope,
+                            receiverPub = identity.signer.publicKey,
+                            ciphertext = staged
+                        )
+                    }
                 } catch (e: LetheException.TransferError) {
                     throw e
                 } catch (e: LetheException) {
@@ -540,12 +937,21 @@ class RealSessionV2(
                         e
                     )
                 }
-                val receiptMacHex = TransferV2.receiptMacHex(
-                    receiptKey = keys.receiptKey,
-                    sessionId = sessionId,
-                    manifestMacHex = envelope.manifestMac,
-                    ciphertextSize = ciphertextSize
-                )
+                val receiptMacHex = if (schedule == V3.SCHEDULE_RATCHET) {
+                    TransferV3.receiptMacHex(
+                        receiptKey = v3Keys!!.receiptKey,
+                        sessionId = sessionId,
+                        manifestMacHex = envelope.manifestMac,
+                        ciphertextSize = ciphertextSize
+                    )
+                } else {
+                    TransferV2.receiptMacHex(
+                        receiptKey = keys.receiptKey,
+                        sessionId = sessionId,
+                        manifestMacHex = envelope.manifestMac,
+                        ciphertextSize = ciphertextSize
+                    )
+                }
                 sendJson(
                     channel, FrameType.ACK, linkedMapOf(
                         "status" to "received",
@@ -573,10 +979,15 @@ class RealSessionV2(
                     peerDevicePub = peerRing.devicePub.copyOf(),
                     peerRing = peerRing,
                     sessionId = sessionId.copyOf(),
-                    masterKey = keys.masterKey.copyOf(),
-                    manifestKey = keys.manifestKey.copyOf(),
+                    // v3: masterKey carries chainRoot (the KeySlot key), never master.
+                    masterKey = (v3Keys?.chainRoot ?: keys.masterKey).copyOf(),
+                    manifestKey = (v3Keys?.manifestKey ?: keys.manifestKey).copyOf(),
                     flightElapsedMs = elapsed,
-                    selectedPolicy = selectedPolicy
+                    selectedPolicy = selectedPolicy,
+                    schedule = schedule,
+                    extraUsed = extraUsed,
+                    extraMessages = extraMessages,
+                    peerTeraCounter = receiverDevice.lastSeenPeerTeraCounter
                 )
             } catch (e: Exception) {
                 staged.delete()
@@ -585,6 +996,7 @@ class RealSessionV2(
                 )
             }
         } finally {
+            v3Keys?.wiped()
             keys.wiped()
         }
     }
@@ -665,5 +1077,8 @@ class RealSessionV2(
 
     companion object {
         const val MAX_FLIGHT_BYTES = 512L * 1024 * 1024
+
+        /** Next free FrameType after ERROR=8 (see link/FrameChannel.kt): signed AOTBC extra round. */
+        const val FRAME_EXTRA = 9
     }
 }

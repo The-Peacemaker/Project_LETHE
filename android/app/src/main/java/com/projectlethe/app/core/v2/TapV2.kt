@@ -105,7 +105,8 @@ object TapCodecV2 {
         nonce: ByteArray,
         challenge: ByteArray,
         meta: Map<String, Any?>,
-        response: ByteArray? = null
+        response: ByteArray? = null,
+        requireTera: Boolean = false
     ): TapMessageV2 {
         if (tag != "tap1" && tag != "tap2") throw LetheException.TapError("unknown tap tag: $tag")
         if (senderId.isBlank()) throw LetheException.TapError("sender_id must not be empty")
@@ -118,6 +119,9 @@ object TapCodecV2 {
         if (tag == "tap1" && response != null) throw LetheException.TapError("tap1 must not carry a response")
         if (tag == "tap2" && response == null) throw LetheException.TapError("tap2 must carry a response")
         validateMetaStructure(meta)
+        if (requireTera && !meta.containsKey("tera")) {
+            throw LetheException.TapError("meta.tera is required for v3 taps")
+        }
         if (meta["sender"] != senderId) {
             throw LetheException.TapError("meta.sender must equal sender_id")
         }
@@ -334,6 +338,9 @@ object TapCodecV2 {
             converted[key] = v
         }
         AotbcInput.fromMap(converted)
+        // Optional per-tap TERA proof (v3): validated structurally here and
+        // cryptographically against the carrying ring during the device audit.
+        TapTeraProof.structuralCheck(meta)
     }
 
     private fun decodeBase64(value: Any?, name: String): ByteArray {

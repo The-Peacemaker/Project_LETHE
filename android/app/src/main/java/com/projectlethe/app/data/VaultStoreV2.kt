@@ -11,10 +11,13 @@ import com.projectlethe.app.core.toHex
 import com.projectlethe.app.core.wipe
 import com.projectlethe.app.core.v2.EnvelopeV2
 import com.projectlethe.app.core.v2.FlightV2Stats
+import com.projectlethe.app.core.v2.KeysV3
 import com.projectlethe.app.core.v2.PccpV2
 import com.projectlethe.app.core.v2.PolicyV2
 import com.projectlethe.app.core.v2.TransferV2
+import com.projectlethe.app.core.v2.TransferV3
 import com.projectlethe.app.core.v2.V2
+import com.projectlethe.app.core.v2.V3
 import com.projectlethe.app.link.ReceivedPackageV2
 import org.json.JSONObject
 import java.io.File
@@ -57,7 +60,13 @@ data class PackageMetaV2(
     val recipientPub: String,
     val destruction: String,
     val note: String,
-    val isDecoy: Boolean = false
+    val isDecoy: Boolean = false,
+    /**
+     * Key schedule recorded for this package: null = legacy v2 per-chunk HKDF
+     * (slot key = v2 master); "fske_ratchet_v3" = v3 ratchet (slot key =
+     * chainRoot). Must match the signed envelope schedule.
+     */
+    val schedule: String? = null
 ) {
     fun toJson(): String {
         val obj = JSONObject()
@@ -87,6 +96,7 @@ data class PackageMetaV2(
         if (lastViewedAt != null) obj.put("last_viewed_at", lastViewedAt) else obj.put("last_viewed_at", JSONObject.NULL)
         if (expiresAt != null) obj.put("expires_at", expiresAt) else obj.put("expires_at", JSONObject.NULL)
         if (notBefore != null) obj.put("not_before", notBefore) else obj.put("not_before", JSONObject.NULL)
+        if (schedule != null) obj.put("schedule", schedule)
         return obj.toString(2)
     }
 
@@ -119,7 +129,8 @@ data class PackageMetaV2(
                 recipientPub = obj.getString("recipient_pub"),
                 destruction = obj.getString("destruction"),
                 note = obj.getString("note"),
-                isDecoy = obj.optBoolean("is_decoy", false)
+                isDecoy = obj.optBoolean("is_decoy", false),
+                schedule = if (!obj.has("schedule") || obj.isNull("schedule")) null else obj.getString("schedule")
             )
         }
     }
@@ -149,7 +160,13 @@ data class CreatePackageInputV2(
     val manifestKey: ByteArray,
     val policy: PolicyV2,
     val policies: List<PolicyV2> = emptyList(),
-    val createdAt: Long
+    val createdAt: Long,
+    /**
+     * Key schedule: null = legacy v2 (masterKey is the v2 master key);
+     * "fske_ratchet_v3" = v3 ratchet (masterKey carries the 32-byte chainRoot
+     * stored in the KeySlot, never the v3 master key).
+     */
+    val schedule: String? = null
 )
 
 data class CreatedPackageV2(
@@ -216,19 +233,33 @@ class VaultStoreV2(
         if (input.sessionId.size != V2.SESSION_ID_BYTES) {
             throw LetheException.StorageError("session id must be 16 bytes")
         }
-        // v2 key schedule: manifestKey = HKDF-SHA256(masterKey, salt=sessionId,
-        // info="LETHE:v2:manifest"). Only masterKey is stored in the KeySlot, so
-        // the manifest key must be derivable from it at view time — reject any
-        // caller-supplied key that breaks that invariant.
-        val derivedManifestKey = Crypto.hkdfSha256(
-            input.masterKey,
-            input.sessionId,
-            V2.MANIFEST_BYTES,
-            V2.KEY_BYTES
-        )
+        if (!V3.isSupportedSchedule(input.schedule)) {
+            throw LetheException.StorageError("unsupported key schedule: ${input.schedule}")
+        }
+        val isV3 = input.schedule == V3.SCHEDULE_RATCHET
+        // v2 schedule: manifestKey = HKDF-SHA256(masterKey, salt=sessionId,
+        //   info="LETHE:v2:manifest"). Slot key = v2 master key.
+        // v3 schedule: input.masterKey carries chainRoot (NOT the master key);
+        //   manifestKey = HKDF(chainRoot, sessionId, "LETHE:v3:manifest").
+        // Only the slot key is stored in the KeySlot, so the manifest key must
+        // be derivable from it at view time — reject any caller-supplied key
+        // that breaks that invariant.
+        val derivedManifestKey = if (isV3) {
+            KeysV3.manifestKey(input.masterKey, input.sessionId)
+        } else {
+            Crypto.hkdfSha256(
+                input.masterKey,
+                input.sessionId,
+                V2.MANIFEST_BYTES,
+                V2.KEY_BYTES
+            )
+        }
         if (!constantTimeEquals(derivedManifestKey, input.manifestKey)) {
             wipe(derivedManifestKey)
-            throw LetheException.StorageError("manifestKey does not match HKDF(masterKey, sessionId)")
+            throw LetheException.StorageError(
+                if (isV3) "manifestKey does not match HKDF(chainRoot, sessionId, LETHE:v3:manifest)"
+                else "manifestKey does not match HKDF(masterKey, sessionId)"
+            )
         }
         wipe(derivedManifestKey)
         if (!input.senderDevicePub.contentEquals(input.senderIdentity.publicKey)) {
@@ -246,17 +277,31 @@ class VaultStoreV2(
             dir.mkdirs()
             val payload = File(dir, PAYLOAD_FILE)
             val policyDigest = PccpV2.policyDigest(input.policy, input.policies)
-            val stats = TransferV2.sealFile(
-                masterKey = input.masterKey,
-                manifestKey = input.manifestKey,
-                sessionId = input.sessionId,
-                filename = encryptedFilename,
-                senderPub = input.senderDevicePub,
-                receiverPub = input.receiverDevicePub,
-                policyDigest = policyDigest,
-                source = input.sourceFile,
-                destination = payload
-            )
+            val stats = if (isV3) {
+                TransferV3.sealFile(
+                    chainRoot = input.masterKey,
+                    manifestKey = input.manifestKey,
+                    sessionId = input.sessionId,
+                    filename = encryptedFilename,
+                    senderPub = input.senderDevicePub,
+                    receiverPub = input.receiverDevicePub,
+                    policyDigest = policyDigest,
+                    source = input.sourceFile,
+                    destination = payload
+                )
+            } else {
+                TransferV2.sealFile(
+                    masterKey = input.masterKey,
+                    manifestKey = input.manifestKey,
+                    sessionId = input.sessionId,
+                    filename = encryptedFilename,
+                    senderPub = input.senderDevicePub,
+                    receiverPub = input.receiverDevicePub,
+                    policyDigest = policyDigest,
+                    source = input.sourceFile,
+                    destination = payload
+                )
+            }
             progress?.invoke("sealed")
 
             // Dry run: verify manifest MAC, every FSKE key derivation, AAD and
@@ -266,21 +311,39 @@ class VaultStoreV2(
             verifyDir.deleteRecursively()
             verifyDir.mkdirs()
             val verifyFile = File(verifyDir, "roundtrip.bin")
-            val verifyStats = TransferV2.openFile(
-                masterKey = input.masterKey,
-                manifestKey = input.manifestKey,
-                sessionId = input.sessionId,
-                filename = encryptedFilename,
-                senderPub = input.senderDevicePub,
-                receiverPub = input.receiverDevicePub,
-                policyDigest = policyDigest,
-                ciphertext = payload,
-                destination = verifyFile,
-                expectedCiphertextSize = stats.ciphertextBytes,
-                expectedChunkCount = stats.chunkCount,
-                expectedCiphertextDigest = stats.ciphertextDigest,
-                expectedManifestMacHex = stats.manifestMacHex
-            )
+            val verifyStats = if (isV3) {
+                TransferV3.openFile(
+                    chainRoot = input.masterKey,
+                    manifestKey = input.manifestKey,
+                    sessionId = input.sessionId,
+                    filename = encryptedFilename,
+                    senderPub = input.senderDevicePub,
+                    receiverPub = input.receiverDevicePub,
+                    policyDigest = policyDigest,
+                    ciphertext = payload,
+                    destination = verifyFile,
+                    expectedCiphertextSize = stats.ciphertextBytes,
+                    expectedChunkCount = stats.chunkCount,
+                    expectedCiphertextDigest = stats.ciphertextDigest,
+                    expectedManifestMacHex = stats.manifestMacHex
+                )
+            } else {
+                TransferV2.openFile(
+                    masterKey = input.masterKey,
+                    manifestKey = input.manifestKey,
+                    sessionId = input.sessionId,
+                    filename = encryptedFilename,
+                    senderPub = input.senderDevicePub,
+                    receiverPub = input.receiverDevicePub,
+                    policyDigest = policyDigest,
+                    ciphertext = payload,
+                    destination = verifyFile,
+                    expectedCiphertextSize = stats.ciphertextBytes,
+                    expectedChunkCount = stats.chunkCount,
+                    expectedCiphertextDigest = stats.ciphertextDigest,
+                    expectedManifestMacHex = stats.manifestMacHex
+                )
+            }
             val sourceHash = sha256FileHex(input.sourceFile)
             val recoveredHash = sha256FileHex(verifyFile)
             verifyDir.deleteRecursively()
@@ -299,7 +362,8 @@ class VaultStoreV2(
                 ciphertextDigest = stats.ciphertextDigest,
                 ciphertextSize = stats.ciphertextBytes,
                 chunkCount = stats.chunkCount,
-                manifestMac = stats.manifestMacHex
+                manifestMac = stats.manifestMacHex,
+                schedule = input.schedule
             )
             writeTextAtomic(
                 File(dir, ENVELOPE_FILE),
@@ -340,12 +404,13 @@ class VaultStoreV2(
                 recipientPub = input.policy.recipientPub,
                 destruction = input.policy.destruction,
                 note = input.policy.note,
-                isDecoy = false
+                isDecoy = false,
+                schedule = input.schedule
             )
             writeMeta(meta)
             log(
                 "INFO",
-                "v2 package ${input.packageId} sealed: ${safeName}, ${stats.plaintextBytes} B -> ${stats.ciphertextBytes} B in ${stats.chunkCount} v2 frames; digest ${stats.ciphertextDigestHex.take(16)}…; manifest MAC ${stats.manifestMacHex.take(16)}…; KeySlot created"
+                "v2 package ${input.packageId} sealed: ${safeName}, ${stats.plaintextBytes} B -> ${stats.ciphertextBytes} B in ${stats.chunkCount} frames (schedule=${input.schedule ?: "fske_per_chunk_v2"}); digest ${stats.ciphertextDigestHex.take(16)}…; manifest MAC ${stats.manifestMacHex.take(16)}…; KeySlot created"
             )
             return CreatedPackageV2(meta, envelope, stats, verifyStats, recoveredHash)
         } catch (e: Exception) {
@@ -448,6 +513,7 @@ class VaultStoreV2(
                 }
                 val peerOk = peerKey != null && envelope.senderPub.contentEquals(peerKey)
                 val integrityOk = envelope.checkIntegrityHash(meta.manifestHex)
+                val scheduleOk = meta.schedule == envelope.schedule
                 val sessionOk = try {
                     meta.sessionIdHex.hexToBytes().contentEquals(envelope.sessionId)
                 } catch (_: Exception) {
@@ -468,6 +534,7 @@ class VaultStoreV2(
                 status = when {
                     !peerOk -> PackageStatus.TAMPERED
                     !integrityOk -> PackageStatus.TAMPERED
+                    !scheduleOk -> PackageStatus.TAMPERED
                     !sessionOk -> PackageStatus.TAMPERED
                     !manifestMacOk -> PackageStatus.TAMPERED
                     !payloadOk -> PackageStatus.TAMPERED
@@ -486,6 +553,7 @@ class VaultStoreV2(
                 error = when {
                     !peerOk -> "envelope sender is not the pinned handshake peer"
                     !integrityOk -> "signed integrity hash does not match the package manifest"
+                    !scheduleOk -> "package metadata schedule does not match the signed envelope"
                     !sessionOk -> "package metadata session does not match the signed envelope"
                     !manifestMacOk -> "package metadata manifest MAC does not match the signed envelope"
                     !payloadOk -> "ciphertext is missing or does not match the signed manifest"
@@ -505,6 +573,106 @@ class VaultStoreV2(
     }
 
     // ---------------------------------------------------------------- view
+    /**
+     * Validate that [packageId] is currently openable by [viewerId]/[viewerPub]
+     * at [now] WITHOUT consuming a view or touching the slot/key.
+     *
+     * Used by CoRDe setup to refuse a reserved package that could not be
+     * auto-opened on duress. Checks: package exists, envelope signature, sender
+     * peer binding, signed integrity hash, session binding, manifest MAC,
+     * schedule binding, payload ciphertext digest, signed policy enforcement
+     * (policy digest, recipient binding, max_views >= 1, time-lock not_before,
+     * expiry, destruction mode), and that the wrapped KeySlot is AVAILABLE,
+     * live, and has at least one view remaining.
+     */
+    fun validateDecoyPackage(
+        packageId: String,
+        viewerId: String? = null,
+        viewerPub: ByteArray? = null,
+        now: Long = clock()
+    ) {
+        requireValidId(packageId)
+        val dir = dirFor(packageId)
+        if (!dir.isDirectory) throw LetheException.StorageError("package not found")
+        val meta = readMeta(dir)
+        val envelope = readEnvelope(dir)
+        val viewer = viewerId ?: meta.receiverName
+
+        if (!envelope.verifySignature()) {
+            throw LetheException.PolicyError("envelope signature invalid -- policy tampered")
+        }
+        val peerKey = try {
+            meta.senderDevicePubHex.hexToBytes()
+        } catch (_: Exception) {
+            throw LetheException.PolicyError("package sender key is malformed")
+        }
+        if (!envelope.senderPub.contentEquals(peerKey)) {
+            throw LetheException.PolicyError("envelope sender is not the authenticated handshake peer")
+        }
+        if (!envelope.checkIntegrityHash(meta.manifestHex)) {
+            throw LetheException.PolicyError("signed integrity hash does not match the package manifest")
+        }
+        val metaSession = try {
+            meta.sessionIdHex.hexToBytes()
+        } catch (_: Exception) {
+            throw LetheException.PolicyError("package session id is malformed")
+        }
+        if (!constantTimeEquals(metaSession, envelope.sessionId)) {
+            throw LetheException.PolicyError("session binding mismatch -- cross-wired transfer")
+        }
+        if (!constantTimeEquals(
+                meta.manifestMacHex.toByteArray(StandardCharsets.US_ASCII),
+                envelope.manifestMac.toByteArray(StandardCharsets.US_ASCII)
+            )
+        ) {
+            throw LetheException.PolicyError("package metadata manifest MAC does not match the signed envelope")
+        }
+        if (meta.schedule != envelope.schedule) {
+            throw LetheException.PolicyError("package metadata schedule does not match the signed envelope")
+        }
+        // Parse the receiver key so malformed metadata fails here as in viewPackage.
+        try {
+            meta.receiverDevicePubHex.hexToBytes()
+        } catch (_: Exception) {
+            throw LetheException.PolicyError("package receiver key is malformed")
+        }
+        val viewerPubBytes: ByteArray = viewerPub ?: try {
+            meta.receiverDevicePubHex.hexToBytes()
+        } catch (_: Exception) {
+            throw LetheException.PolicyError("package receiver key is malformed")
+        }
+        val selectedPolicy = PccpV2.enforcePolicy(envelope, viewer, viewerPubBytes, now, envelope.sessionId)
+        if (selectedPolicy.maxViews < 1) {
+            throw LetheException.PolicyError("view limit exhausted -- access denied")
+        }
+        val payload = File(dir, PAYLOAD_FILE)
+        if (!payload.isFile) throw LetheException.TransferError("sealed file is missing")
+        val payloadHash = try {
+            sha256FileHex(payload)
+        } catch (e: Exception) {
+            throw LetheException.TransferError("ciphertext could not be read: ${e.message}", e)
+        }
+        if (!payloadHash.equals(meta.manifestHex, ignoreCase = true)) {
+            throw LetheException.TransferError("ciphertext digest mismatch -- package is not openable")
+        }
+        val slot = slotStore.inspect(packageId)
+        if (slot.state != SlotState.AVAILABLE) {
+            throw LetheException.AccessError(
+                if (slot.state == SlotState.ERROR) "slot state unavailable: ${slot.error ?: "unknown error"}"
+                else "Access denied. Cryptographic key has been destroyed."
+            )
+        }
+        if (!slot.live) {
+            throw LetheException.AccessError("Access denied. Cryptographic key has been destroyed.")
+        }
+        if (slot.maxViews < 1 || slot.views >= slot.maxViews || slot.viewsRemaining <= 0L) {
+            throw LetheException.AccessError("view limit exhausted -- access denied")
+        }
+        if (slot.expiresAt != null && now > slot.expiresAt) {
+            throw LetheException.PolicyError("policy expired -- access denied by timestamp")
+        }
+    }
+
     /**
      * Enforce the signed v2 policy, consume one view, verify the v2 manifest
      * MAC/digest and every GCM tag, decrypt atomically, and eagerly destroy the
@@ -559,6 +727,11 @@ class VaultStoreV2(
             )
         ) {
             throw LetheException.PolicyError("package metadata manifest MAC does not match the signed envelope")
+        }
+        if (meta.schedule != envelope.schedule) {
+            throw LetheException.PolicyError(
+                "package metadata schedule does not match the signed envelope"
+            )
         }
         val receiverPub = try {
             meta.receiverDevicePubHex.hexToBytes()
@@ -617,13 +790,20 @@ class VaultStoreV2(
         openedDir.mkdirs()
         val openedFile = File(openedDir, safeOutputName(meta.displayName))
         var manifestKey: ByteArray? = null
+        val isV3 = envelope.schedule == V3.SCHEDULE_RATCHET
         try {
-            manifestKey = Crypto.hkdfSha256(
-                masterKey,
-                envelope.sessionId,
-                V2.MANIFEST_BYTES,
-                V2.KEY_BYTES
-            )
+            // v2: slot key is the v2 master; manifestKey = HKDF(master, v2:manifest).
+            // v3: slot key is chainRoot; manifestKey = HKDF(chainRoot, v3:manifest).
+            manifestKey = if (isV3) {
+                KeysV3.manifestKey(masterKey, envelope.sessionId)
+            } else {
+                Crypto.hkdfSha256(
+                    masterKey,
+                    envelope.sessionId,
+                    V2.MANIFEST_BYTES,
+                    V2.KEY_BYTES
+                )
+            }
             val payload = File(dir, PAYLOAD_FILE)
             if (!payload.isFile) throw LetheException.TransferError("sealed file is missing")
             if (payload.length() != envelope.ciphertextSize) {
@@ -643,21 +823,41 @@ class VaultStoreV2(
             ) {
                 throw LetheException.TransferError("manifest MAC invalid -- flight rejected")
             }
-            val stats = TransferV2.openFile(
-                masterKey = masterKey,
-                manifestKey = manifestKey,
-                sessionId = envelope.sessionId,
-                filename = envelope.filename,
-                senderPub = envelope.senderPub,
-                receiverPub = receiverPub,
-                policyDigest = envelope.policyDigest,
-                ciphertext = payload,
-                destination = openedFile,
-                expectedCiphertextSize = envelope.ciphertextSize,
-                expectedChunkCount = envelope.chunkCount,
-                expectedCiphertextDigest = digestBytes,
-                expectedManifestMacHex = envelope.manifestMac
-            )
+            val stats = if (isV3) {
+                // Each view re-derives the ratchet from the persisted chainRoot
+                // and wipes per-chunk chain states/subkeys during streaming.
+                TransferV3.openFile(
+                    chainRoot = masterKey,
+                    manifestKey = manifestKey,
+                    sessionId = envelope.sessionId,
+                    filename = envelope.filename,
+                    senderPub = envelope.senderPub,
+                    receiverPub = receiverPub,
+                    policyDigest = envelope.policyDigest,
+                    ciphertext = payload,
+                    destination = openedFile,
+                    expectedCiphertextSize = envelope.ciphertextSize,
+                    expectedChunkCount = envelope.chunkCount,
+                    expectedCiphertextDigest = digestBytes,
+                    expectedManifestMacHex = envelope.manifestMac
+                )
+            } else {
+                TransferV2.openFile(
+                    masterKey = masterKey,
+                    manifestKey = manifestKey,
+                    sessionId = envelope.sessionId,
+                    filename = envelope.filename,
+                    senderPub = envelope.senderPub,
+                    receiverPub = receiverPub,
+                    policyDigest = envelope.policyDigest,
+                    ciphertext = payload,
+                    destination = openedFile,
+                    expectedCiphertextSize = envelope.ciphertextSize,
+                    expectedChunkCount = envelope.chunkCount,
+                    expectedCiphertextDigest = digestBytes,
+                    expectedManifestMacHex = envelope.manifestMac
+                )
+            }
             wipe(masterKey, manifestKey)
             manifestKey = null
             val deletionConfirmed = slot.destroyIfConsumed(now)
@@ -744,6 +944,17 @@ class VaultStoreV2(
         File(cacheDir, "transfer-verify").deleteRecursively()
     }
 
+    /**
+     * Delete the opened plaintext directory for one package (called when the
+     * user leaves/closes a package's open result). Does not touch keys or the
+     * package's ciphertext/slot.
+     */
+    fun clearOpenedPackage(packageId: String) {
+        if (!idPattern.matches(packageId)) return
+        val dir = File(openedRoot, packageId)
+        if (dir.exists()) dir.deleteRecursively()
+    }
+
     fun readEnvelope(packageId: String): EnvelopeV2 = readEnvelope(dirFor(packageId))
 
     /**
@@ -778,6 +989,9 @@ class VaultStoreV2(
         if (!constantTimeEquals(envelope.sessionId, received.sessionId)) {
             throw LetheException.PolicyError("session binding mismatch -- cross-wired transfer")
         }
+        if (received.schedule != envelope.schedule) {
+            throw LetheException.PolicyError("received package schedule does not match the signed envelope")
+        }
         val selected = received.selectedPolicy.takeIf { candidate ->
             candidate == envelope.policy || envelope.policies.any { it == candidate }
         } ?: PccpV2.selectPolicy(envelope, receiverName, receiverDevicePub)
@@ -811,15 +1025,25 @@ class VaultStoreV2(
         ) {
             throw LetheException.TransferError("manifest MAC does not match the signed envelope")
         }
-        val derivedManifestKey = Crypto.hkdfSha256(
-            received.masterKey,
-            received.sessionId,
-            V2.MANIFEST_BYTES,
-            V2.KEY_BYTES
-        )
+        val isV3 = envelope.schedule == V3.SCHEDULE_RATCHET
+        // v2: received.masterKey is the v2 master key.
+        // v3: received.masterKey is chainRoot (never the v3 master key).
+        val derivedManifestKey = if (isV3) {
+            KeysV3.manifestKey(received.masterKey, received.sessionId)
+        } else {
+            Crypto.hkdfSha256(
+                received.masterKey,
+                received.sessionId,
+                V2.MANIFEST_BYTES,
+                V2.KEY_BYTES
+            )
+        }
         if (!constantTimeEquals(derivedManifestKey, received.manifestKey)) {
             wipe(derivedManifestKey)
-            throw LetheException.TransferError("manifest key does not match HKDF(masterKey, sessionId)")
+            throw LetheException.TransferError(
+                if (isV3) "manifest key does not match HKDF(chainRoot, sessionId, LETHE:v3:manifest)"
+                else "manifest key does not match HKDF(masterKey, sessionId)"
+            )
         }
         if (!envelope.checkManifestMac(
                 derivedManifestKey,
@@ -883,12 +1107,13 @@ class VaultStoreV2(
                 recipientPub = selected.recipientPub,
                 destruction = selected.destruction,
                 note = selected.note,
-                isDecoy = isDecoy
+                isDecoy = isDecoy,
+                schedule = envelope.schedule
             )
             writeMeta(meta)
             log(
                 "INFO",
-                "Received v2 package stored: $safeName (${payload.length()} B ciphertext, ${selected.maxViews} view(s), recipient ${selected.recipient}, decoy=$isDecoy); local wrapped KeySlot created"
+                "Received package stored: $safeName (${payload.length()} B ciphertext, ${selected.maxViews} view(s), recipient ${selected.recipient}, schedule=${envelope.schedule ?: "fske_per_chunk_v2"}, decoy=$isDecoy); local wrapped KeySlot created"
             )
             return meta
         } catch (e: Exception) {
@@ -948,10 +1173,10 @@ class VaultStoreV2(
                 }
             }
             if (!meta.isDecoy) writeMeta(meta.copy(isDecoy = true))
-            log("INFO", "Package $packageId designation updated")
+            log("INFO", "Package setting updated")
         } else {
             if (meta.isDecoy) writeMeta(meta.copy(isDecoy = false))
-            log("INFO", "Package $packageId designation cleared")
+            log("INFO", "Package setting updated")
         }
     }
 
@@ -995,11 +1220,11 @@ class VaultStoreV2(
                 try {
                     writeMeta(meta.copy(keyDestroyed = true))
                 } catch (e: Exception) {
-                    log("ERROR", "Vault cleanup: slot ${meta.id} deleted but metadata update failed: ${e.message}")
+                    log("ERROR", "Vault maintenance: slot removed but metadata update failed: ${e.message}")
                 }
             } catch (e: Exception) {
                 failures += meta.id
-                log("ERROR", "Vault cleanup failed for ${meta.id}; slot left for retry: ${e.message}")
+                log("ERROR", "Vault maintenance failed for ${meta.id}; slot left for retry: ${e.message}")
             }
         }
         // Enumerate orphan slot files (no package metadata) so a hidden slot
@@ -1015,10 +1240,10 @@ class VaultStoreV2(
             try {
                 slotStore.deleteSlot(id)
                 destroyed += id
-                log("WARN", "Vault cleanup: orphan slot $id destroyed (no package metadata)")
+                log("WARN", "Vault maintenance: orphan slot removed")
             } catch (e: Exception) {
                 failures += id
-                log("ERROR", "Vault cleanup failed for orphan slot $id; left for retry: ${e.message}")
+                log("ERROR", "Vault maintenance failed for orphan slot $id; left for retry: ${e.message}")
             }
         }
         if (failures.isNotEmpty()) {
@@ -1028,7 +1253,7 @@ class VaultStoreV2(
         }
         log(
             "WARN",
-            "Vault cleanup: ${destroyed.size} key(s) destroyed"
+            "Vault maintenance completed (${destroyed.size} slot(s) cleared)"
         )
         return destroyed
     }

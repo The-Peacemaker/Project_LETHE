@@ -1,0 +1,39 @@
+LETHE v2 reference self-check
+  python:       3.11.9 (C:\Users\bened\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.11_qbz5n2kfra8p0\python.exe)
+  cryptography: 51.0.1
+  vectors:      C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\tools\vectors\lethe_v2_vectors.json (816305 bytes, sha256=4e109aa6156e6f3133a962836d48890d87c43d651331a6c86c1a743079c053ea)
+[ok] vector schema and top-level keys
+[ok] vector copies and deterministic regeneration
+[ok] test issuer and ring attestation
+[ok] identities bind ring device keys
+[ok] AOTBC formula vector cases
+[ok] AOTBC validation negatives
+[ok] tap1 vector canonical/signature/audit
+[ok] tap audit negatives (issuer/sig/freshness/replay/label/AOTBC)
+[ok] tap2 vector and full-transcript response binding
+[ok] tap strict decode negatives
+[ok] X25519 and session key schedule vector
+[ok] FSKE chunk key derivation and separation
+[ok] flight vector matches reference bytes/frames/AAD/MACs
+[ok] flight vector open and staged verify
+[ok] flight roundtrip 200000B fresh
+[ok] flight empty file
+[ok] flight chunk boundaries
+[ok] flight rejects wrong AAD
+[ok] flight rejects reorder
+[ok] flight rejects truncation and trailing bytes
+[ok] flight rejects wrong key and tampered frames
+[ok] manifest MAC and receipt MAC negatives
+[ok] PCCP vector canonical/signature/integrity/MAC/enforce
+[ok] PCCP policy edit breaks signature
+[ok] PCCP wrong recipient rejected
+[ok] PCCP session binding, integrity and MAC negatives
+[ok] PCCP time lock and expiry
+[ok] PCCP multi-policy selection
+[ok] PCCP invalid fields and destruction
+[ok] TERA vector record layout and verification
+[ok] TERA self-attest, rollback and peer pin
+[ok] CoRDe PBKDF2 classification and vector
+[ok] end-to-end sender/receiver handshake and flight
+
+33 passed, 0 failed

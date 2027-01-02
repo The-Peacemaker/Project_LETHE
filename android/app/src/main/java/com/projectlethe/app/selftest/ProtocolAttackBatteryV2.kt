@@ -176,8 +176,8 @@ object ProtocolAttackBatteryV2 {
             val bob = atkV2Device("bob")
             val session = atkV2Session()
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "bob", sessionId = session)
-            val received = bob.receiveTap(field)
+            val boot = alice.bootstrapTap(field, "bob", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val received = bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val complete = alice.completeHandshake(field, boot.ephemeral, boot.message)
             assertTrue(complete.masterKey.contentEquals(received.masterKey), "honest handshake did not agree")
             val keys = complete.keys
@@ -220,7 +220,7 @@ object ProtocolAttackBatteryV2 {
             assertTrue(!asV2.verify(), "v1 signature verified as v2")
             val field = InMemoryTapFieldV2()
             field.put(asV2)
-            val message = failClosed { atkV2Device("bob").receiveTap(field) }
+            val message = failClosed { atkV2Device("bob").receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "signature invalid", "v1 tap replay")
             val v1Transport = JSONObject(v1.toJson()).put("version", 1).toString()
             val downgrade = failClosed { TapCodecV2.fromJson(v1Transport) }
@@ -232,7 +232,7 @@ object ProtocolAttackBatteryV2 {
             val alice = atkV2Device("alice")
             val bob = atkV2Device("bob")
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "bob", sessionId = atkV2Session())
+            val boot = alice.bootstrapTap(field, "bob", sessionId = atkV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
             val eve = atkV2Identity("eve")
             val forged = TapCodecV2.signMessage(
                 "tap1", boot.message.senderId, eve, boot.message.ring,
@@ -240,7 +240,7 @@ object ProtocolAttackBatteryV2 {
                 boot.message.challenge, boot.message.meta, null
             )
             field.put(forged)
-            val message = failClosed { bob.receiveTap(field) }
+            val message = failClosed { bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "tap signature invalid", "signature forgery")
             "Transcript re-signed by a non-ring-bound key is rejected: $message"
         }
@@ -250,16 +250,16 @@ object ProtocolAttackBatteryV2 {
             val bob = atkV2Device("bob")
             val session = atkV2Session()
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "bob", sessionId = session)
+            val boot = alice.bootstrapTap(field, "bob", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val swapped = boot.message.copy(ephPub = ByteArray(32) { 0x77 })
             assertTrue(!swapped.verify(), "swapped Tap1 eph_pub still verified")
             val field2 = InMemoryTapFieldV2()
             field2.put(swapped)
-            val message = failClosed { bob.receiveTap(field2) }
+            val message = failClosed { bob.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "signature invalid", "swapped Tap1 eph pub")
             val field3 = InMemoryTapFieldV2()
-            val boot2 = alice.bootstrapTap(field3, "bob", sessionId = session)
-            val received = bob.receiveTap(field3)
+            val boot2 = alice.bootstrapTap(field3, "bob", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val received = bob.receiveTap(field3, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val badTap2 = received.reply.copy(ephPub = ByteArray(32) { 0x66 })
             assertTrue(!badTap2.verify(), "swapped Tap2 eph_pub still verified")
             val field4 = InMemoryTapFieldV2()
@@ -275,12 +275,12 @@ object ProtocolAttackBatteryV2 {
             val charlie = atkV2Device("charlie")
             val session = atkV2Session()
             val field = InMemoryTapFieldV2()
-            alice.bootstrapTap(field, "bravo", sessionId = session)
-            val message = failClosed { charlie.receiveTap(field) }
+            alice.bootstrapTap(field, "bravo", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val message = failClosed { charlie.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "addressed to 'bravo'", "wrong receiver Tap1")
             val field2 = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field2, "b", sessionId = session)
-            val received = bob.receiveTap(field2)
+            val boot = alice.bootstrapTap(field2, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val received = bob.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val wrongMeta = received.reply.meta.toMutableMap().also { it["receiver"] = "zulu" }
             val wrongTap2 = TapCodecV2.signMessage(
                 "tap2", "b", bob.identity, bob.ring,
@@ -298,8 +298,8 @@ object ProtocolAttackBatteryV2 {
             val alice = atkV2Device("a")
             val bob = atkV2Device("b")
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "b", sessionId = atkV2Session())
-            val received = bob.receiveTap(field)
+            val boot = alice.bootstrapTap(field, "b", sessionId = atkV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val received = bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val otherSessionHex = ByteArray(16) { 0x42 }.toHex()
             val swappedMeta = received.reply.meta.toMutableMap().also { it["session"] = otherSessionHex }
             val swapped = received.reply.copy(meta = swappedMeta)
@@ -314,8 +314,8 @@ object ProtocolAttackBatteryV2 {
             val alice = atkV2Device("a")
             val bob = atkV2Device("b")
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "b", sessionId = atkV2Session())
-            val received = bob.receiveTap(field)
+            val boot = alice.bootstrapTap(field, "b", sessionId = atkV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val received = bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val mismatched = received.reply.copy(challenge = ByteArray(32) { 0x55 })
             val field2 = InMemoryTapFieldV2()
             field2.put(mismatched)
@@ -330,8 +330,8 @@ object ProtocolAttackBatteryV2 {
             val session = atkV2Session()
             val sessionHex = session.toHex()
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "b", sessionId = session)
-            val received = bob.receiveTap(field)
+            val boot = alice.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val received = bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val wrongTap1Hash = ByteArray(32) { 0x33 }
             val swappedResponse = bob.identity.sign(
                 TapCodecV2.canonicalResponse(
@@ -362,8 +362,8 @@ object ProtocolAttackBatteryV2 {
                 issuerPub = issuerPub, clock = { V2_ATTACK_NOW }
             )
             val field = InMemoryTapFieldV2()
-            forgedDevice.bootstrapTap(field, "b", sessionId = atkV2Session())
-            val message = failClosed { atkV2Device("b").receiveTap(field) }
+            forgedDevice.bootstrapTap(field, "b", sessionId = atkV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val message = failClosed { atkV2Device("b").receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "ring signature invalid", "forged issuer ring")
             "Audit rejects a ring not sealed by the pinned issuer: $message"
         }
@@ -381,7 +381,7 @@ object ProtocolAttackBatteryV2 {
             assertTrue(!clonedTap.verify(), "cloned ring signature unexpectedly verified")
             val field = InMemoryTapFieldV2()
             field.put(clonedTap)
-            val message = failClosed { atkV2Device("b").receiveTap(field) }
+            val message = failClosed { atkV2Device("b").receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "tap signature invalid", "cloned ring")
             "Copied ring bytes lack the bound device private key: $message"
         }
@@ -391,15 +391,15 @@ object ProtocolAttackBatteryV2 {
             val bob = atkV2Device("b")
             val session = atkV2Session()
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "b", sessionId = session)
-            bob.receiveTap(field)
+            val boot = alice.bootstrapTap(field, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+            bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val replayField = InMemoryTapFieldV2()
             replayField.put(boot.message)
-            val message = failClosed { bob.receiveTap(replayField) }
+            val message = failClosed { bob.receiveTap(replayField, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "replay", "replayed Tap1")
             val field2 = InMemoryTapFieldV2()
-            val boot2 = alice.bootstrapTap(field2, "b", sessionId = session)
-            val received = bob.receiveTap(field2)
+            val boot2 = alice.bootstrapTap(field2, "b", sessionId = session, aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val received = bob.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true))
             alice.completeHandshake(field2, boot2.ephemeral, boot2.message)
             val replayTap2 = InMemoryTapFieldV2()
             replayTap2.put(received.reply)
@@ -414,13 +414,13 @@ object ProtocolAttackBatteryV2 {
             val past = atkV2Device("past", clock = { V2_ATTACK_NOW - 3600L })
             val bob = atkV2Device("bob")
             val field = InMemoryTapFieldV2()
-            past.bootstrapTap(field, "bob", sessionId = atkV2Session())
-            val message = failClosed { bob.receiveTap(field) }
+            past.bootstrapTap(field, "bob", sessionId = atkV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val message = failClosed { bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "stale", "stale timestamp")
             val future = atkV2Device("future", clock = { V2_ATTACK_NOW + 61L })
             val field2 = InMemoryTapFieldV2()
-            future.bootstrapTap(field2, "bob", sessionId = atkV2Session())
-            val message2 = failClosed { bob.receiveTap(field2) }
+            future.bootstrapTap(field2, "bob", sessionId = atkV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val message2 = failClosed { bob.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message2, "stale", "future timestamp")
             "Timestamps outside the ±60 s window fail closed: $message"
         }
@@ -432,7 +432,7 @@ object ProtocolAttackBatteryV2 {
             assertTrue(weak.score() < V2.AOTBC_MIN, "weak measured score should be below 0.7")
             val field = InMemoryTapFieldV2()
             alice.bootstrapTap(field, "bob", aotbc = weak, sessionId = atkV2Session())
-            val message = failClosed { bob.receiveTap(field) }
+            val message = failClosed { bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "fail-closed", "weak measured AOTBC")
             // Legacy meta with trust_score but no aotbc must be rejected at audit.
             val session = atkV2Session()
@@ -449,7 +449,7 @@ object ProtocolAttackBatteryV2 {
             )
             val field2 = InMemoryTapFieldV2()
             field2.put(signedLegacy)
-            val message2 = failClosed { bob.receiveTap(field2) }
+            val message2 = failClosed { bob.receiveTap(field2, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message2, "aotbc", "missing measured aotbc")
             val badMeta = atkV2Meta("alice", "bob", session.toHex()).toMutableMap().also {
                 it.remove("aotbc")
@@ -479,7 +479,7 @@ object ProtocolAttackBatteryV2 {
             )
             val field = InMemoryTapFieldV2()
             field.put(msg)
-            val message = failClosed { bob.receiveTap(field) }
+            val message = failClosed { bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true)) }
             requireContains(message, "component mismatch", "AOTBC component mismatch")
             val badAotbc = linkedMapOf<String, Any?>(
                 "tap_ms" to 420.0, "motion_var" to -0.1, "retries" to 0, "attestation" to true
@@ -493,8 +493,8 @@ object ProtocolAttackBatteryV2 {
             val alice = atkV2Device("alice")
             val bob = atkV2Device("bob")
             val field = InMemoryTapFieldV2()
-            val boot = alice.bootstrapTap(field, "bob", sessionId = atkV2Session())
-            val received = bob.receiveTap(field)
+            val boot = alice.bootstrapTap(field, "bob", sessionId = atkV2Session(), aotbc = AotbcInput(420.0, 0.02, 0, true))
+            val received = bob.receiveTap(field, aotbc = AotbcInput(420.0, 0.02, 0, true))
             val unsigned = received.reply.copy(ephPub = ByteArray(32), signature = ByteArray(0))
             val zeroTap2 = unsigned.copy(signature = bob.identity.sign(unsigned.canonV2()))
             val field2 = InMemoryTapFieldV2()

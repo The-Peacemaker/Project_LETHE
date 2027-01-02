@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   python-v2:
-    name: Python v2 reference + vector determinism
+    name: Python v2/v3 reference, vectors and revocation
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -34,6 +34,12 @@ jobs:
       - name: Run v2 reference self-check (33 checks)
         run: python android/tools/check_v2_reference.py
 
+      - name: Run v3/Fske/extra-round/TERA/revocation reference check (10 checks)
+        run: python android/tools/check_v3_reference.py
+
+      - name: Run revocation/recovery tool tests (130 checks)
+        run: python android/tools/test_revocation.py
+
       - name: Verify deterministic v2 vectors
         run: |
           set -euo pipefail
@@ -42,6 +48,23 @@ jobs:
           cmp android/tools/vectors/lethe_v2_vectors.json /tmp/lethe_v2_vectors.json
           cmp android/tools/vectors/lethe_v2_vectors.json android/app/src/main/assets/lethe_v2_vectors.json
           cmp android/tools/vectors/lethe_v2_vectors.json android/app/src/test/resources/lethe_v2_vectors.json
+
+      - name: Verify deterministic v3 vectors
+        run: |
+          set -euo pipefail
+          python android/tools/generate_v3_vectors.py --output /tmp/lethe_v3_vectors.json
+          sha256sum android/tools/vectors/lethe_v3_vectors.json /tmp/lethe_v3_vectors.json
+          cmp android/tools/vectors/lethe_v3_vectors.json /tmp/lethe_v3_vectors.json
+          cmp android/tools/vectors/lethe_v3_vectors.json android/app/src/main/assets/lethe_v3_vectors.json
+          cmp android/tools/vectors/lethe_v3_vectors.json android/app/src/test/resources/lethe_v3_vectors.json
+
+      - name: Run legacy root v1 tests
+        run: |
+          set -euo pipefail
+          python lethe_self_test.py
+          python lethe_attacks.py
+          python self_test.py
+          python attacks.py
 
   android:
     name: Android JVM tests + debug/release APK

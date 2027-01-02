@@ -1,0 +1,16 @@
+LETHE v3 FSKE reference self-check
+  python:       3.11.9 (C:\Users\bened\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.11_qbz5n2kfra8p0\python.exe)
+  cryptography: 51.0.1
+  vectors:      C:\Users\bened\AppData\Local\Temp\opencode\research\Project_LETHE\android\tools\vectors\lethe_v3_vectors.json (839547 bytes, sha256=97436a83ea42f1cc0b5156b0eb16a77aa2e7975ecf53d74b4c4a9a6243f44e06)
+[ok] v3 vector schema, deterministic copies and unchanged v2 hashes
+[ok] v3 identities and ring fixtures
+[ok] v3 ratchet key schedule, chain continuity and direction separation
+[ok] v3 flight frames, AAD, manifest/receipt MAC vectors
+[ok] v3 flight open/verify roundtrip and negative cases
+[ok] v3 signed envelope schedule compatibility
+[ok] timestamped replay window covers 60s window and fails closed
+[ok] v3 per-tap TERA binding vectors, monotonic/pin rules and negatives
+[ok] v3 AOTBC extra round vectors, key binding, stripping and negatives
+[ok] v3 revocation list vector, signature and update policy
+
+10 passed, 0 failed

@@ -120,12 +120,14 @@ fun DeviceScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                 }
                 Spacer(Modifier.height(8.dp))
                 InfoRow("Issuer pub", shortHex(PocIssuer.PUBLIC_KEY_HEX, 16, 8), mono = true)
+                Spacer(Modifier.height(4.dp))
+                MonoBlock(PocIssuer.PUBLIC_KEY_HEX.chunked(64).joinToString("\n"), textColor = LetheBlue)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     if (factoryMode) {
-                        "This build carries the documented, non-production test issuer seed, so it can provision rings locally (and provision a ring for the other test phone's device key via the offline tool). Release builds are verifier-only."
+                        "This build carries the documented, non-production test issuer seed, so it can provision rings locally (and provision a ring for the other test phone's device key via the offline tool). Release builds are verifier-only and pin a separate production-style issuer public key with no private seed compiled in. Recovery/replacement rings and signed revocation lists are produced only by the offline provisioning authority (issuer recover) and imported here; this app cannot self-recover without that authority."
                     } else {
-                        "This verifier-only build pins only the 32-byte issuer public key and carries no issuer private key. Provision rings with the offline factory tool and import the 128-byte ring image below; provisioning is hidden."
+                        "This verifier-only build pins only the 32-byte issuer public key (the release trust anchor shown above) and carries no factory issuer seed. Provision rings and signed revocation lists with the offline provisioning authority and import them here; provisioning is hidden. Recovery after loss/compromise requires the offline authority (issuer recover) to mint a replacement ring and a signed revocation list revoking the old ring. (Committed test vector fixtures in assets contain separate unpinned test seeds that cannot mint rings for this issuer.)"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted,
@@ -164,9 +166,9 @@ fun DeviceScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     if (identity.keyMode == KeyMode.KEYSTORE_ED25519) {
-                        "The private key was generated inside AndroidKeyStore and is non-exportable. In the two-phone v2 flow this device signs Tap1 as sender or Tap2 as receiver, signs its own PCCP v2 envelope as sender, and signs TERA ring attestations through Keystore; the app never sees the private bytes. Verification uses the raw 32-byte public key with BouncyCastle."
+                        "The private key was generated inside AndroidKeyStore and is non-exportable. In the two-phone flow this device signs Tap1/Tap2, its PCCP envelope and TERA ring attestations through Keystore; the app never sees the private bytes. Verification uses the raw 32-byte public key with BouncyCastle. Release builds require AndroidKeyStore Ed25519 at TEE or StrongBox (API 33+) and refuse wrapped-software identities; debug/POC builds may use Keystore-software keys. Release builds also require a real biometric or device-credential prompt (app-level gate) before any identity signing; cancellation or errors abort the operation."
                     } else {
-                        "This device did not pass the AndroidKeyStore Ed25519 probe, so the fallback is a 32-byte software Ed25519 seed wrapped under a non-exportable Keystore AES-256-GCM key. Signing unwraps the seed into app memory for the duration of one signature and then wipes it. This is not hardware-backed signing."
+                        "This device did not pass the AndroidKeyStore Ed25519 probe, so the debug/POC fallback is a 32-byte software Ed25519 seed wrapped under a non-exportable Keystore AES-256-GCM key. Signing unwraps the seed into app memory for the duration of one signature and then wipes it. This is not hardware-backed signing and release builds reject this mode."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted,
@@ -192,6 +194,15 @@ fun DeviceScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                     StatusChip("Issuer seal valid", LetheTeal, icon = Icons.Rounded.VerifiedUser)
                     StatusChip("Bound to this key", LetheTeal)
                     StatusChip("TERA counter ${ui.teraCounter}", LetheBlue)
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when {
+                        ui.ownRingRevoked -> StatusChip("Revoked by list", LetheRose)
+                        ui.revocationError != null -> StatusChip("Revocation unavailable", LetheRose)
+                        ui.revocationLoaded -> StatusChip("Not revoked · epoch ${ui.revocationEpoch}", LetheTeal)
+                        else -> StatusChip("No revocation list imported", LetheMuted)
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 InfoRow("Owner ID", ring.ownerId.toHex(), mono = true)
@@ -337,7 +348,7 @@ fun DeviceScreen(ui: LetheUiState, viewModel: LetheViewModel) {
                 SectionLabel("Issuer custody · v2 split")
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Factory builds (debug) carry the documented non-production test issuer seed so one test phone can provision rings for the other; it is not a production secret. Release builds are verifier-only: no issuer private key is compiled in, and rings must be imported from the offline factory tool. Production generates a fresh issuer keypair offline and ships only its 32-byte public key in the verifier build. Do not trust rings from this demo issuer for anything real.",
+                    "Factory builds (debug) carry the documented non-production test issuer seed so one test phone can provision rings for the other; it is not a production secret. Release builds are verifier-only: no issuer private key is compiled in, and rings and signed revocation lists must be imported from the offline provisioning authority. Production generates a fresh issuer keypair offline and ships only its 32-byte public key (the release trust anchor) in the verifier build. Import signed revocation lists in Settings; revocation is enforced only by devices holding the current list. Recovery uses the offline authority's issuer recover command to mint a replacement ring and signed revocation list, both imported here. Do not trust rings from this demo issuer for anything real.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LetheMuted,
                     lineHeight = 18.sp
@@ -375,9 +386,9 @@ fun DeviceScreen(ui: LetheUiState, viewModel: LetheViewModel) {
             text = {
                 Text(
                     if (factoryMode) {
-                        "The old device key is deleted from AndroidKeyStore and cannot be recovered. A new Ed25519 identity and a new ring are created; TERA counters for the old ring are cleared. Existing packages keep their original sender key record and per-package slot keys, but this device's ring and signed transcript identity change."
+                        "The old device key is deleted from AndroidKeyStore and cannot be recovered. A new Ed25519 identity and a new ring are created; TERA counters for the old ring are cleared. Existing packages keep their slot keys and sender-key records, but received packages bound to the old device public key will no longer open, and this device's ring and signed transcript identity change."
                     } else {
-                        "The old device key is deleted from AndroidKeyStore and cannot be recovered. A new Ed25519 identity is created; this verifier-only build cannot provision a ring, so you must import a factory-provisioned ring image bound to the new device key before continuing."
+                        "The old device key is deleted from AndroidKeyStore and cannot be recovered. A new Ed25519 identity is created; this verifier-only build cannot provision a ring, so the recovery screen will show the new device public key and ask you to import a factory-provisioned ring image bound to it. Received packages bound to the old device public key will no longer open."
                     },
                     color = LetheMuted
                 )

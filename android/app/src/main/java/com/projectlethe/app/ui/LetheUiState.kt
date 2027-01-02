@@ -76,6 +76,14 @@ data class TransferUi(
     val peerRing: Ring? = null,
     val peerTeraCounter: Long? = null,
     val peerAotbc: AotbcInput? = null,
+    /** True when the pinned first-tap AOTBC passed hard gates but scored < 0.70. */
+    val extraRequired: Boolean = false,
+    /** Fresh second-tap (NFC) AOTBC measurement for the signed extra round. */
+    val extraAotbc: AotbcInput? = null,
+    /** TERA counter observed on the second verification tap (display only; does not advance the baseline). */
+    val extraTeraCounter: Long? = null,
+    /** True once this phone's own ring was attested after the current peer pin. */
+    val ownAttestedSincePin: Boolean = false,
     val isGroupOwner: Boolean? = null,
     val groupOwnerAddress: String? = null,
     val localIps: List<String> = emptyList(),
@@ -92,6 +100,7 @@ data class TransferUi(
 ) {
     val active: Boolean get() = running || stage == TransferStage.DONE || stage == TransferStage.FAILED || stage == TransferStage.AWAITING_ACCEPT
     val aotbcScore: Double? get() = peerAotbc?.let { runCatching { it.score() }.getOrNull() }
+    val extraAotbcScore: Double? get() = extraAotbc?.let { runCatching { it.score() }.getOrNull() }
 }
 
 data class ReceivedUi(
@@ -116,7 +125,8 @@ data class ReceivedUi(
     val policiesCount: Int,
     val transferMs: Long,
     val accepted: Boolean,
-    val autoViewed: Boolean = false
+    val autoViewed: Boolean = false,
+    val extraUsed: Boolean = false
 )
 
 data class SentSummary(
@@ -134,7 +144,8 @@ data class SentSummary(
     val notBefore: Long?,
     val expiresAt: Long?,
     val policiesCount: Int,
-    val transferMs: Long
+    val transferMs: Long,
+    val extraUsed: Boolean = false
 )
 
 data class LetheUiState(
@@ -153,6 +164,13 @@ data class LetheUiState(
     val vaultLocked: Boolean = false,
     val vaultUnlocked: Boolean = false,
     val vaultDuress: Boolean = false,
+    // Signed issuer revocation list status (D-REVOKE)
+    val revocationLoaded: Boolean = false,
+    val revocationEpoch: Long? = null,
+    val revocationEntries: Int = 0,
+    val revocationHash: String? = null,
+    val revocationError: String? = null,
+    val ownRingRevoked: Boolean = false,
     // v2 suites (primary)
     val selfTestV2: SuiteResult? = null,
     val attackSuiteV2: SuiteResult? = null,
@@ -167,13 +185,21 @@ data class LetheUiState(
     val logs: List<LogEntry> = emptyList(),
     val notice: UiNotice? = null
 ) {
-    /** While duress mode is active only the single pre-designated package is visible. */
+    /**
+     * Single authority for package metadata rendered by the UI.
+     *
+     * - CoRDe enabled and vault locked (or not unlocked): no package metadata.
+     * - Duress unlock: only the single designated package is visible.
+     * - Otherwise: all packages.
+     */
     val visiblePackages: List<PackageSummaryV2>
-        get() = if (vaultDuress) {
-            val designated = coRdeDecoyId
-            if (designated != null) packages.filter { it.meta.id == designated }
-            else packages.filter { it.meta.isDecoy }
-        } else {
-            packages
+        get() = when {
+            coRdeEnabled && (vaultLocked || !vaultUnlocked) -> emptyList()
+            vaultDuress -> {
+                val designated = coRdeDecoyId
+                if (designated != null) packages.filter { it.meta.id == designated }
+                else packages.filter { it.meta.isDecoy }
+            }
+            else -> packages
         }
 }

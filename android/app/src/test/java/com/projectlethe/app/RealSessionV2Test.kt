@@ -13,6 +13,8 @@ import com.projectlethe.app.core.v2.KeysV2
 import com.projectlethe.app.core.v2.PccpV2
 import com.projectlethe.app.core.v2.PolicyV2
 import com.projectlethe.app.core.v2.TransferV2
+import com.projectlethe.app.core.v2.TransferV3
+import com.projectlethe.app.core.v2.V3
 import com.projectlethe.app.link.Frame
 import com.projectlethe.app.link.FrameChannel
 import com.projectlethe.app.link.FrameType
@@ -134,7 +136,8 @@ class RealSessionV2Test {
         receiverWork: File = File(work, "rx-${System.nanoTime()}").apply { mkdirs() },
         senderWrap: ((FrameChannel) -> FrameChannel)? = null,
         receiverWrap: ((FrameChannel) -> FrameChannel)? = null,
-        receiverOnReplayMemory: (List<String>) -> Unit = {}
+        receiverOnReplayMemory: (List<String>) -> Unit = {},
+        senderSchedule: String? = V3.SCHEDULE_RATCHET
     ): RunOutcome {
         val (sendRaw, receiveRaw) = pair()
         val sendCh = senderWrap?.invoke(sendRaw) ?: sendRaw
@@ -158,7 +161,8 @@ class RealSessionV2Test {
                             policies = policies,
                             expectedPeerRing = senderPin,
                             expectedPeerName = "bravo",
-                            aotbc = senderAotbc
+                            aotbc = senderAotbc,
+                            schedule = senderSchedule
                         )
                     )
                 } finally {
@@ -210,6 +214,8 @@ class RealSessionV2Test {
             assertNull("sender result must not retain ciphertext", sent.ciphertextFile)
             assertEquals(32, rx.masterKey.size)
             assertEquals(32, rx.manifestKey.size)
+            assertEquals("new v3 sessions use the FSKE ratchet by default", V3.SCHEDULE_RATCHET, rx.schedule)
+            assertEquals(V3.SCHEDULE_RATCHET, rx.envelope.schedule)
             assertNotNull("receiver staged ciphertext", rx.ciphertextFile)
             assertEquals(rx.ciphertextSize, rx.ciphertextFile!!.length())
             assertEquals("bravo", rx.selectedPolicy.recipient)
@@ -223,6 +229,71 @@ class RealSessionV2Test {
             assertEquals(rx.selectedPolicy, rx.envelope.policy)
 
             val opened = File(work, "opened-${System.nanoTime()}.txt")
+            val digest = rx.manifestDigestHex.hexToBytes()
+            if (rx.schedule == V3.SCHEDULE_RATCHET) {
+                // v3: rx.masterKey carries chainRoot (the KeySlot key), not master.
+                TransferV3.openFile(
+                    chainRoot = rx.masterKey,
+                    manifestKey = rx.manifestKey,
+                    sessionId = rx.sessionId,
+                    filename = rx.envelope.filename,
+                    senderPub = rx.envelope.senderPub,
+                    receiverPub = bravo.signer.publicKey,
+                    policyDigest = rx.envelope.policyDigest,
+                    ciphertext = rx.ciphertextFile!!,
+                    destination = opened,
+                    expectedCiphertextSize = rx.envelope.ciphertextSize,
+                    expectedChunkCount = rx.envelope.chunkCount,
+                    expectedCiphertextDigest = digest,
+                    expectedManifestMacHex = rx.envelope.manifestMac
+                )
+            } else {
+                TransferV2.openFile(
+                    masterKey = rx.masterKey,
+                    manifestKey = rx.manifestKey,
+                    sessionId = rx.sessionId,
+                    filename = rx.envelope.filename,
+                    senderPub = rx.envelope.senderPub,
+                    receiverPub = bravo.signer.publicKey,
+                    policyDigest = rx.envelope.policyDigest,
+                    ciphertext = rx.ciphertextFile!!,
+                    destination = opened,
+                    expectedCiphertextSize = rx.envelope.ciphertextSize,
+                    expectedChunkCount = rx.envelope.chunkCount,
+                    expectedCiphertextDigest = digest,
+                    expectedManifestMacHex = rx.envelope.manifestMac
+                )
+            }
+            assertArrayEquals(source.readBytes(), opened.readBytes())
+            assertTrue(rx.ciphertextSize > source.length())
+            opened.delete()
+        } finally {
+            outcome.receiver?.let {
+                wipe(it.masterKey, it.manifestKey)
+                it.ciphertextFile?.delete()
+                it.ciphertextFile?.parentFile?.deleteRecursively()
+            }
+            source.parentFile?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyV2ScheduleStillRoundtripsWhenExplicitlyRequested() {
+        val source = sourceFile("legacy-v2.txt", "legacy v2 schedule payload\n".repeat(500))
+        val alpha = identity("alpha")
+        val bravo = identity("bravo")
+        val outcome = runSession(alpha, bravo, source, senderSchedule = null)
+        try {
+            assertNull("sender must not fail: ${outcome.senderError?.message}", outcome.senderError)
+            assertNull("receiver must not fail: ${outcome.receiverError?.message}", outcome.receiverError)
+            val sent = outcome.sender!!
+            val rx = outcome.receiver!!
+            assertNull(sent.schedule)
+            assertNull(rx.schedule)
+            assertNull(rx.envelope.schedule)
+            assertEquals(32, rx.masterKey.size)
+            assertEquals(32, rx.manifestKey.size)
+            val opened = File(work, "opened-legacy-${System.nanoTime()}.txt")
             val digest = rx.manifestDigestHex.hexToBytes()
             TransferV2.openFile(
                 masterKey = rx.masterKey,
@@ -240,7 +311,6 @@ class RealSessionV2Test {
                 expectedManifestMacHex = rx.envelope.manifestMac
             )
             assertArrayEquals(source.readBytes(), opened.readBytes())
-            assertTrue(rx.ciphertextSize > source.length())
             opened.delete()
         } finally {
             outcome.receiver?.let {

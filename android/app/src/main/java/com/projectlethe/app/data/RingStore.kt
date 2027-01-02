@@ -20,14 +20,28 @@ import java.util.Base64
  */
 class RingStore(
     context: Context,
-    private val log: (String, String) -> Unit = { _, _ -> }
+    private val log: (String, String) -> Unit = { _, _ -> },
+    /**
+     * Optional revocation predicate (D-REVOKE). Returns true when the ring's
+     * device key is revoked by the current signed revocation list; may throw
+     * on corrupt/unavailable revocation state (callers fail closed).
+     */
+    private val revocationCheck: (Ring) -> Boolean = { false }
 ) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     @Synchronized
     fun getOrCreate(identity: DeviceIdentity): Ring {
         if (prefs.contains(KEY_RING)) {
-            loadValid(identity)?.let { return it }
+            loadValid(identity)?.let { ring ->
+                if (revocationCheck(ring)) {
+                    log("WARN", "Stored ring is revoked by the current signed revocation list; refusing to load it.")
+                    throw LetheException.RingError(
+                        "This device ring is revoked by the signed revocation list. Import a replacement ring provisioned by the offline authority (issuer recover) and the signed revocation list."
+                    )
+                }
+                return ring
+            }
             log("WARN", "Stored ring failed issuer/device-key verification; refusing to replace it automatically.")
             throw LetheException.RingError(
                 "The stored ring is invalid or no longer matches this device key. It was not replaced automatically. Choose 'Provision new ring for this identity' to replace it explicitly, or import a valid factory-provisioned ring image."
@@ -88,6 +102,12 @@ class RingStore(
         if (!ring.devicePub.contentEquals(identity.publicKey)) {
             throw LetheException.RingError("Ring is bound to a different device key and cannot be imported for this identity.")
         }
+        if (revocationCheck(ring)) {
+            log("WARN", "Rejected import of a revoked ring image.")
+            throw LetheException.RingError(
+                "Ring import rejected: this ring is revoked by the current signed revocation list. Import a replacement ring provisioned by the offline authority."
+            )
+        }
         val committed = prefs.edit()
             .putString(KEY_RING, ring.pack().toHex())
             .putLong(KEY_CREATED, System.currentTimeMillis() / 1000L)
@@ -97,6 +117,18 @@ class RingStore(
         }
         log("INFO", "Ring imported: 128 B image verified under pinned issuer, owner ${ring.ownerId.toHex().take(16)}…")
         return ring
+    }
+
+    /**
+     * Remove the stored ring image (used when rotating identity). The ring is
+     * bound to the old device key anyway; clearing guarantees a verifier build
+     * starts from the explicit import flow instead of a stale record.
+     */
+    @Synchronized
+    fun clear() {
+        if (!prefs.edit().remove(KEY_RING).remove(KEY_CREATED).commit()) {
+            throw LetheException.StorageError("Could not clear the stored ring image")
+        }
     }
 
     /** True iff a stored ring is present and passes local issuer/format validation. */
@@ -131,6 +163,11 @@ class RingStore(
             throw e
         } catch (e: Exception) {
             throw LetheException.RingError("ring provisioning failed: ${e.message}", e)
+        }
+        if (revocationCheck(ring)) {
+            throw LetheException.RingError(
+                "Ring provisioning rejected: the newly provisioned ring is revoked by the current signed revocation list."
+            )
         }
         val committed = prefs.edit()
             .putString(KEY_RING, ring.pack().toHex())

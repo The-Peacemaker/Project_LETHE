@@ -172,6 +172,33 @@ data class AotbcInput(
 ) {
     fun score(): Double = V2.aotbcScore(tapMs, motionVar, retries, attestation)
 
+    /**
+     * Hard fail-closed admission gates independent of the numeric score.
+     * The weighted score alone lets one weak component through (for example a
+     * high retry count still scores above 0.7); these bounds reject
+     * out-of-range measurements before the threshold check.
+     */
+    fun requireAdmissionGates() {
+        if (!attestation) {
+            throw LetheException.TapError("AOTBC fail-closed: attestation must be true for admission")
+        }
+        if (!tapMs.isFinite() || tapMs < MIN_TAP_MS || tapMs > MAX_TAP_MS) {
+            throw LetheException.TapError(
+                "AOTBC fail-closed: tap_ms $tapMs outside allowed range [$MIN_TAP_MS, $MAX_TAP_MS] ms"
+            )
+        }
+        if (!motionVar.isFinite() || motionVar < 0.0 || motionVar > MAX_MOTION_VAR) {
+            throw LetheException.TapError(
+                "AOTBC fail-closed: motion_var $motionVar outside allowed range [0.0, $MAX_MOTION_VAR]"
+            )
+        }
+        if (retries < 0 || retries > MAX_RETRIES) {
+            throw LetheException.TapError(
+                "AOTBC fail-closed: retries $retries outside allowed range [0, $MAX_RETRIES]"
+            )
+        }
+    }
+
     fun asMap(): Map<String, Any?> = linkedMapOf(
         "tap_ms" to tapMs,
         "motion_var" to motionVar,
@@ -180,6 +207,10 @@ data class AotbcInput(
     )
 
     companion object {
+        const val MIN_TAP_MS = 50.0
+        const val MAX_TAP_MS = 5000.0
+        const val MAX_MOTION_VAR = 0.5
+        const val MAX_RETRIES = 3
         private val KEYS = setOf("tap_ms", "motion_var", "retries", "attestation")
 
         /** Strictly parse a transport `meta.aotbc` object; wrong types/ranges fail closed. */

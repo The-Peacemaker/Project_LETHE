@@ -37,22 +37,77 @@ SIG = 64
 LAYOUT = f"!{OWNER}s{DEVPUB}s{REC}s{SIG}s"   # 128 bytes packed
 
 # The LETHE issuing authority (the factory provisioning laptop).
-# Trust split: verifiers need ONLY the public half. `issuer.key` (private,
-# owner-only, git-ignored) is touched solely by provision_ring(); every other
-# path -- including verification on a receiving device -- uses `issuer.pub`.
-# A shipped build therefore carries the public key file alone, never the
-# private key. Persistence means rings provisioned in one run verify in later
+# Trust split: verifiers need ONLY the public half. `issuer.key` is touched
+# solely by provision_ring(); every other path -- including verification on a
+# receiving device -- uses `issuer.pub`.
+#
+# NON-PRODUCTION TEST FIXTURE: the `lethe/issuer.key` committed to this
+# reference repository is a public, deterministic test issuer seed (derived
+# from SHA-256("LETHE Python reference NON-PRODUCTION test issuer fixture v1"),
+# seed dcb41693...beff, public c862a1b8...389c). It exists only so a fresh
+# checkout runs the Python reference self-tests/attacks reproducibly. It is
+# NOT a production secret and must never be used to provision real rings;
+# real deployments generate their own offline issuer keypair and ship only the
+# public half. Persistence means rings provisioned in one run verify in later
 # runs on any machine holding the same public key.
 _ISSUER_DIR = os.path.dirname(os.path.abspath(__file__))
 _ISSUER_PRIV_PATH = os.path.join(_ISSUER_DIR, "issuer.key")
 _ISSUER_PUB_PATH = os.path.join(_ISSUER_DIR, "issuer.pub")
 
 
+class RingError(Exception):
+    pass
+
+
+def _pub_bytes(key):
+    return key.public_key().public_bytes(RAW, serialization.PublicFormat.Raw)
+
+
+def _read_pinned_pub():
+    if not os.path.exists(_ISSUER_PUB_PATH):
+        return None
+    with open(_ISSUER_PUB_PATH, "rb") as f:
+        pub = f.read()
+    if len(pub) != 32:
+        raise RingError(f"issuer.pub must be 32 bytes, got {len(pub)}")
+    return pub
+
+
+def _assert_matches_pub(key):
+    pinned = _read_pinned_pub()
+    if pinned is None:
+        return
+    derived = _pub_bytes(key)
+    if derived != pinned:
+        raise RingError(
+            "issuer.key does not match pinned issuer.pub; refusing to "
+            "overwrite the shipped public key "
+            f"(issuer.pub={pinned.hex()[:16]}..., derived={derived.hex()[:16]}...)"
+        )
+
+
 def _load_issuer_priv():
-    """Private half -- provisioning only. Never import this elsewhere."""
+    """Private half -- provisioning only. Never import this elsewhere.
+
+    Never silently mints a replacement issuer when a pinned `issuer.pub`
+    exists: that would invalidate every shipped ring and desync ISSUER_PUB
+    (already imported by callers) from the newly generated key.
+    """
     if os.path.exists(_ISSUER_PRIV_PATH):
         with open(_ISSUER_PRIV_PATH, "rb") as f:
-            return Ed25519PrivateKey.from_private_bytes(f.read(32))
+            raw = f.read()
+        if len(raw) != 32:
+            raise RingError(f"issuer.key must be 32 bytes, got {len(raw)}")
+        key = Ed25519PrivateKey.from_private_bytes(raw)
+        _assert_matches_pub(key)
+        return key
+    if os.path.exists(_ISSUER_PUB_PATH):
+        raise RingError(
+            "issuer.key is missing while issuer.pub is pinned; refusing to "
+            "generate a new issuer keypair that would invalidate shipped "
+            "rings. Restore the matching issuer.key (or deliberately remove "
+            "issuer.pub to initialise a brand-new test issuer)."
+        )
     key = Ed25519PrivateKey.generate()
     with open(_ISSUER_PRIV_PATH, "wb") as f:
         f.write(key.private_bytes(RAW, serialization.PrivateFormat.Raw,
@@ -66,23 +121,45 @@ def _load_issuer_priv():
 
 
 def _write_issuer_pub(key):
+    """Write the public half only if absent or identical; never overwrite."""
+    pub = _pub_bytes(key)
+    pinned = _read_pinned_pub()
+    if pinned is not None:
+        if pinned != pub:
+            raise RingError(
+                "refusing to overwrite existing issuer.pub with a different "
+                f"public key (pinned={pinned.hex()[:16]}..., "
+                f"derived={pub.hex()[:16]}...)"
+            )
+        return
     with open(_ISSUER_PUB_PATH, "wb") as f:
-        f.write(key.public_key().public_bytes(RAW,
-                                              serialization.PublicFormat.Raw))
+        f.write(pub)
 
 
 def _load_issuer_pub() -> bytes:
     """Public half -- the only issuer material a verifying device needs."""
-    if os.path.exists(_ISSUER_PUB_PATH):
-        with open(_ISSUER_PUB_PATH, "rb") as f:
-            return f.read(32)
+    pinned = _read_pinned_pub()
+    if pinned is not None:
+        # If the private half is present too, fail clearly on mismatch
+        # instead of letting provisioning silently fork the trust root.
+        if os.path.exists(_ISSUER_PRIV_PATH):
+            with open(_ISSUER_PRIV_PATH, "rb") as f:
+                raw = f.read()
+            if len(raw) != 32:
+                raise RingError(f"issuer.key must be 32 bytes, got {len(raw)}")
+            key = Ed25519PrivateKey.from_private_bytes(raw)
+            _assert_matches_pub(key)
+        return pinned
     if os.path.exists(_ISSUER_PRIV_PATH):
         with open(_ISSUER_PRIV_PATH, "rb") as f:
-            key = Ed25519PrivateKey.from_private_bytes(f.read(32))
+            raw = f.read()
+        if len(raw) != 32:
+            raise RingError(f"issuer.key must be 32 bytes, got {len(raw)}")
+        key = Ed25519PrivateKey.from_private_bytes(raw)
     else:
         key = _load_issuer_priv()   # first run ever: create the pair
     _write_issuer_pub(key)          # pin the public half for clones/verifiers
-    return key.public_key().public_bytes(RAW, serialization.PublicFormat.Raw)
+    return _pub_bytes(key)
 
 
 ISSUER_PUB = _load_issuer_pub()
@@ -90,10 +167,6 @@ ISSUER_PUB = _load_issuer_pub()
 
 def _issuer_verifier():
     return Ed25519PublicKey.from_public_bytes(ISSUER_PUB)
-
-
-class RingError(Exception):
-    pass
 
 
 class Ring:

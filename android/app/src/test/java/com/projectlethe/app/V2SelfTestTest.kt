@@ -18,7 +18,7 @@ class V2SelfTestTest {
         val suite = ProtocolSelfTestV2.run(workDir)
         suite.results.forEach { println("[${if (it.passed) "ok" else "FAIL"}] ${it.id}. ${it.name} :: ${it.detail}") }
         println("${suite.title}: passed=${suite.passed} total=${suite.total} failed=${suite.failed}")
-        assertTrue("expected at least 20 v2 invariants, got ${suite.total}", suite.total >= 20)
+        assertEquals("expected exactly 22 v2 invariants", 22, suite.total)
         assertEquals("all v2 invariants must pass", suite.total, suite.passed)
         assertEquals("no v2 invariant may fail", 0, suite.failed)
     }
@@ -28,7 +28,7 @@ class V2SelfTestTest {
         val suite = ProtocolAttackBatteryV2.run(workDir)
         suite.results.forEach { println("[${if (it.passed) "SAFE" else "BREACH"}] ${it.id}. ${it.name} :: ${it.detail}") }
         println("${suite.title}: passed=${suite.passed} total=${suite.total} failed=${suite.failed}")
-        assertTrue("expected at least 20 v2 attack scenarios, got ${suite.total}", suite.total >= 20)
+        assertEquals("expected exactly 30 v2 attack scenarios", 30, suite.total)
         assertEquals("all v2 attacks must be blocked", suite.total, suite.passed)
         assertEquals("no v2 attack may breach", 0, suite.failed)
     }
@@ -41,7 +41,7 @@ class V2SelfTestTest {
         val suite = V2VectorChecks.run(json, workDir)
         suite.results.forEach { println("[${if (it.passed) "ok" else "FAIL"}] ${it.id}. ${it.name} :: ${it.detail}") }
         println("${suite.title}: passed=${suite.passed} total=${suite.total} failed=${suite.failed}")
-        assertTrue("expected at least 12 v2 vector checks, got ${suite.total}", suite.total >= 12)
+        assertEquals("expected exactly 14 v2 vector checks", 14, suite.total)
         assertEquals("all v2 cross-language vector checks must pass", suite.total, suite.passed)
         assertEquals("no v2 vector check may fail", 0, suite.failed)
     }

@@ -42,13 +42,13 @@ class CoRDeStore(
         val json = try {
             prefs.getString(KEY_STATE, null)
         } catch (e: Exception) {
-            log("ERROR", "CoRDe vault state could not be read; failing closed (locked): ${e.message ?: e::class.java.simpleName}")
+            log("ERROR", "Vault lock state could not be read; failing closed (locked): ${e.message ?: e::class.java.simpleName}")
             return true
         } ?: return false
         return try {
             PinVaultState.fromJson(json).enabled
         } catch (e: Exception) {
-            log("ERROR", "CoRDe vault state unreadable/corrupt; failing closed (vault stays locked): ${e.message ?: e::class.java.simpleName}")
+            log("ERROR", "Vault lock state unreadable/corrupt; failing closed (vault stays locked): ${e.message ?: e::class.java.simpleName}")
             true
         }
     }
@@ -69,7 +69,7 @@ class CoRDeStore(
     fun setup(realPin: String, duressPin: String, decoyId: String): PinVaultState {
         val state = CoRDe.createState(realPin, duressPin, decoyId)
         save(state)
-        log("INFO", "CoRDe enabled: real + duress PIN verifiers stored, decoy package designated")
+        log("INFO", "Vault lock state updated")
         return state
     }
 
@@ -78,7 +78,7 @@ class CoRDeStore(
         if (!prefs.edit().clear().commit()) {
             throw LetheException.StorageError("Could not clear CoRDe vault state")
         }
-        log("INFO", "CoRDe disabled: PIN vault state cleared")
+        log("INFO", "Vault lock state cleared")
     }
 
     /**
@@ -91,7 +91,7 @@ class CoRDeStore(
         return try {
             load().classify(pin)
         } catch (e: Exception) {
-            log("ERROR", "CoRDe classify failed closed (NONE): ${e.message ?: e::class.java.simpleName}")
+            log("ERROR", "Vault lock PIN check failed closed: ${e.message ?: e::class.java.simpleName}")
             PinClass.NONE
         }
     }

@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,12 +56,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.projectlethe.app.data.BiometricGate
+import com.projectlethe.app.data.DeviceIdentity
 import com.projectlethe.app.data.PocIssuer
 import com.projectlethe.app.ui.theme.LetheBg
 import com.projectlethe.app.ui.theme.LetheBlue
@@ -95,9 +100,35 @@ fun LetheRoot(viewModel: LetheViewModel = viewModel()) {
     var route by rememberSaveable { mutableStateOf(ROUTE_HOME) }
     var packageId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(route, ui.devEnabled) {
-        if (route == ROUTE_DEV && !ui.devEnabled) route = ROUTE_HOME
-        if (route == ROUTE_PACKAGE && packageId == null) route = ROUTE_VAULT
+    // D-BIO: bind the current FragmentActivity to the ViewModel's signing gate.
+    val context = LocalContext.current
+    val activity = context.findActivity() as? FragmentActivity
+    DisposableEffect(activity) {
+        viewModel.setBiometricAuthenticator(
+            if (activity != null) {
+                { title, subtitle -> BiometricGate.requireUserAuth(activity, title, subtitle) }
+            } else {
+                null
+            }
+        )
+        onDispose { viewModel.setBiometricAuthenticator(null) }
+    }
+
+    val locked = ui.coRdeEnabled && ui.vaultLocked
+    LaunchedEffect(route, ui.devEnabled, locked, packageId) {
+        if (route == ROUTE_DEV && (!ui.devEnabled || locked)) route = ROUTE_HOME
+        if (route == ROUTE_PACKAGE && (packageId == null || locked)) route = ROUTE_VAULT
+    }
+    // After a secondary-PIN unlock the reserved package was auto-decrypted;
+    // show its ordinary package view (no special vault labels).
+    LaunchedEffect(route, ui.coRdeEnabled, ui.vaultUnlocked, ui.vaultDuress, ui.open?.packageId) {
+        if (route == ROUTE_VAULT && ui.coRdeEnabled && ui.vaultUnlocked && ui.vaultDuress) {
+            val id = ui.open?.packageId
+            if (!id.isNullOrBlank()) {
+                packageId = id
+                route = ROUTE_PACKAGE
+            }
+        }
     }
 
     val notice = ui.notice
@@ -112,6 +143,7 @@ fun LetheRoot(viewModel: LetheViewModel = viewModel()) {
     }
 
     BackHandler(enabled = route != ROUTE_HOME) {
+        if (route == ROUTE_PACKAGE) viewModel.clearOpenResult()
         route = when (route) {
             ROUTE_PACKAGE -> ROUTE_VAULT
             ROUTE_TRANSFER, ROUTE_SETTINGS -> ROUTE_HOME
@@ -121,10 +153,12 @@ fun LetheRoot(viewModel: LetheViewModel = viewModel()) {
 
     Box(modifier = Modifier.fillMaxSize().background(LetheBg)) {
         val fatalError = ui.fatalError
+        val effectiveDevEnabled = ui.devEnabled && !locked
         when {
             ui.loading && ui.identity == null -> LoadingScreen()
-            fatalError != null && ui.identity == null -> FatalScreen(
+            fatalError != null && (ui.identity == null || ui.ring == null) -> FatalScreen(
                 message = fatalError,
+                identity = ui.identity,
                 factoryMode = PocIssuer.factoryMode,
                 onRetry = { viewModel.retryLoad() },
                 onRepairRing = { viewModel.repairRingFromFatal() },
@@ -142,8 +176,8 @@ fun LetheRoot(viewModel: LetheViewModel = viewModel()) {
                     else -> ""
                 }
                 val subtitle = when (route) {
-                    ROUTE_TRANSFER -> "Real ring + TERA pin · measured AOTBC · v2 peer link"
-                    ROUTE_PACKAGE -> ui.packages.firstOrNull { it.meta.id == packageId }?.meta?.displayName
+                    ROUTE_TRANSFER -> "Real ring + TERA pin · AOTBC telemetry · v2 peer link"
+                    ROUTE_PACKAGE -> ui.visiblePackages.firstOrNull { it.meta.id == packageId }?.meta?.displayName
                     ROUTE_SETTINGS -> "About this v2 proof"
                     ROUTE_VAULT -> "Ciphertext, PCCP v2 policy, wrapped slots"
                     ROUTE_DEVICE -> "Keystore identity · NTAG215 ring + TERA"
@@ -158,8 +192,9 @@ fun LetheRoot(viewModel: LetheViewModel = viewModel()) {
                             title = title,
                             subtitle = subtitle,
                             nested = nested,
-                            devEnabled = ui.devEnabled,
+                            devEnabled = effectiveDevEnabled,
                             onBack = {
+                                if (route == ROUTE_PACKAGE) viewModel.clearOpenResult()
                                 route = when (route) {
                                     ROUTE_PACKAGE -> ROUTE_VAULT
                                     else -> ROUTE_HOME
@@ -172,7 +207,7 @@ fun LetheRoot(viewModel: LetheViewModel = viewModel()) {
                         if (!nested) {
                             LetheBottomBar(
                                 route = route,
-                                devEnabled = ui.devEnabled,
+                                devEnabled = effectiveDevEnabled,
                                 onSelect = { selected -> route = selected }
                             )
                         }
@@ -228,7 +263,10 @@ fun LetheRoot(viewModel: LetheViewModel = viewModel()) {
                                         ui = ui,
                                         packageId = id,
                                         viewModel = viewModel,
-                                        onBack = { route = ROUTE_VAULT }
+                                        onBack = {
+                                            viewModel.clearOpenResult()
+                                            route = ROUTE_VAULT
+                                        }
                                     )
                                 }
                             }
@@ -385,12 +423,14 @@ private fun LoadingScreen() {
 @Composable
 private fun FatalScreen(
     message: String,
+    identity: DeviceIdentity?,
     factoryMode: Boolean,
     onRetry: () -> Unit,
     onRepairRing: () -> Unit,
     onImportRing: (String) -> Unit,
     onReset: () -> Unit
 ) {
+    val context = LocalContext.current
     var confirmReset by rememberSaveable { mutableStateOf(false) }
     var confirmRepair by rememberSaveable { mutableStateOf(false) }
     var importText by rememberSaveable { mutableStateOf("") }
@@ -417,6 +457,25 @@ private fun FatalScreen(
             style = MaterialTheme.typography.bodySmall,
             color = LetheMuted
         )
+        if (identity != null) {
+            Spacer(Modifier.height(16.dp))
+            LetheCard {
+                SectionLabel("Device public key · 32 B")
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Give this public key to the offline factory tool to request/provision a ring image for this identity.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LetheMuted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { copyText(context, "Public key", identity.publicKeyHex) }) {
+                        Text("Copy", color = LetheTeal)
+                    }
+                }
+                MonoBlock(identity.publicKeyHex.chunked(64).joinToString("\n"), textColor = LetheBlue)
+            }
+        }
         Spacer(Modifier.height(18.dp))
         Button(onClick = onRetry, shape = RoundedCornerShape(14.dp)) { Text("Retry") }
         if (factoryMode) {
@@ -482,9 +541,9 @@ private fun FatalScreen(
             text = {
                 Text(
                     if (factoryMode) {
-                        "This deletes the old AndroidKeyStore identity aliases and creates a new identity and ring. Existing packages keep their own slot keys and sender-key records, but this device's signing identity and ring change permanently. This cannot be undone."
+                        "This deletes the old AndroidKeyStore identity aliases and creates a new identity and ring. Existing packages keep their own slot keys and sender-key records, but received packages bound to the old device public key will no longer open, and this device's signing identity and ring change permanently. This cannot be undone."
                     } else {
-                        "This deletes the old AndroidKeyStore identity aliases and creates a new identity. In this verifier-only build no ring is provisioned; you must import a factory-provisioned ring image for the new device key before continuing. Existing packages keep their own slot keys and sender-key records. This cannot be undone."
+                        "This deletes the old AndroidKeyStore identity aliases and creates a new identity. In this verifier-only build no ring is provisioned; the new device public key is shown here so you can import a factory-provisioned ring image for it before continuing. Received packages bound to the old device public key will no longer open. This cannot be undone."
                     },
                     color = LetheMuted
                 )
